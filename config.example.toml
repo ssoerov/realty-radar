@@ -1,0 +1,80 @@
+[app]
+database_path = "data/realty-radar.db"
+poll_interval_seconds = 300
+log_level = "INFO"
+digest_limit = 10
+
+[telegram]
+enabled = false
+bot_token = "${TELEGRAM_BOT_TOKEN}"
+chat_id = "${TELEGRAM_CHAT_ID}"
+disable_notification = true
+
+[[profiles]]
+id = "moscow-family"
+name = "Москва · 2–3 комнаты · до 25 млн"
+enabled = true
+
+[profiles.filters]
+cities = ["Москва"]
+property_types = ["flat"]
+price_min = 12000000
+price_max = 25000000
+rooms = [2, 3]
+area_min = 50.0
+year_min = 2000
+max_transit_minutes = 20
+exclude_first_floor = true
+exclude_last_floor = false
+seller_types = ["owner", "agent", "developer", "unknown"]
+required_keywords = []
+excluded_keywords = ["апартаменты", "доля"]
+
+[profiles.ranking]
+price = 0.30
+area = 0.15
+location = 0.20
+transit = 0.15
+freshness = 0.10
+price_per_sqm = 0.10
+preferred_districts = ["Хамовники", "Раменки", "Филевский парк"]
+target_price = 22000000
+target_area = 65.0
+target_price_per_sqm = 400000
+freshness_half_life_hours = 24
+
+[[sources]]
+id = "demo-json"
+kind = "json_feed"
+enabled = true
+path = "data/demo-listings.json"
+default_city = "Москва"
+
+# A remote partner/official feed with the canonical JSON contract:
+# [[sources]]
+# id = "partner-feed"
+# kind = "json_feed"
+# enabled = true
+# url = "https://partner.example/api/listings.json"
+# headers = { Authorization = "Bearer ${PARTNER_API_TOKEN}" }
+# default_city = "Москва"
+
+# Telegram Desktop JSON export. This is useful for initial history import.
+# [[sources]]
+# id = "telegram-export"
+# kind = "telegram_export"
+# enabled = true
+# path = "data/inbox/result.json"
+# channel = "@example_realty"
+# default_city = "Москва"
+
+# Live posts delivered by Telegram Bot API. The bot must be present in each
+# source channel; public channel history is not available through Bot API.
+# [[sources]]
+# id = "telegram-live"
+# kind = "telegram_bot_updates"
+# enabled = true
+# bot_token = "${TELEGRAM_SOURCE_BOT_TOKEN}"
+# channels = ["@example_realty"]
+# default_city = "Москва"
+
