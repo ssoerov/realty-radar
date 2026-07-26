@@ -29,7 +29,36 @@ class TextParserTests(unittest.TestCase):
         self.assertEqual("Раменки", parsed["district"])
         self.assertEqual("owner", parsed["seller_type"])
 
+    def test_parses_dotted_price_emoji_prefix_and_floor_words(self) -> None:
+        parsed = parse_listing_text(
+            """
+            3к квартира
+            Цена 24.500.000 р.
+            Площадь 71 кв.м
+            Этаж 9 из 20
+            📍 Адрес: Береговой проезд, 3
+            🚇 Метро Фили — 12 минут
+            """,
+            external_id="43",
+            default_city="Москва",
+        )
+        self.assertEqual(24_500_000, parsed["price"])
+        self.assertEqual(3, parsed["rooms"])
+        self.assertEqual(71.0, parsed["area"])
+        self.assertEqual(9, parsed["floor"])
+        self.assertEqual(20, parsed["floors_total"])
+        self.assertEqual("Береговой проезд, 3", parsed["address"])
+        self.assertEqual(12, parsed["transit_minutes"])
+
+    def test_detects_rent_and_studio(self) -> None:
+        parsed = parse_listing_text(
+            "Сдаётся студия, 45 000 ₽ в месяц, 25 м²",
+            external_id="rent",
+            default_city="Москва",
+        )
+        self.assertEqual("rent", parsed["deal_type"])
+        self.assertEqual(0, parsed["rooms"])
+
 
 if __name__ == "__main__":
     unittest.main()
-

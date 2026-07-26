@@ -13,4 +13,3 @@ class ListingSource(ABC):
     @abstractmethod
     def fetch(self, cursor: Optional[str] = None) -> SourceBatch:
         raise NotImplementedError
-

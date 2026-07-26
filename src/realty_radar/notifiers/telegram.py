@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import html
 import json
-from typing import Sequence
+from typing import List, Sequence
+from urllib.parse import urlparse
 
 from realty_radar.models import RankedListing, SearchProfile
 from realty_radar.notifiers.base import Notifier
@@ -32,9 +33,7 @@ class TelegramNotifier(Notifier):
         self, profile: SearchProfile, listings: Sequence[RankedListing]
     ) -> bool:
         messages = _chunk_messages(profile, listings)
-        endpoint = "https://api.telegram.org/bot{}/sendMessage".format(
-            self.bot_token
-        )
+        endpoint = "https://api.telegram.org/bot{}/sendMessage".format(self.bot_token)
         for message in messages:
             try:
                 response = post_form_json(
@@ -44,9 +43,7 @@ class TelegramNotifier(Notifier):
                         "text": message,
                         "parse_mode": "HTML",
                         "disable_web_page_preview": json.dumps(True),
-                        "disable_notification": json.dumps(
-                            self.disable_notification
-                        ),
+                        "disable_notification": json.dumps(self.disable_notification),
                     },
                 )
             except Exception:
@@ -85,14 +82,33 @@ def render_digest(
             if listing.floor is not None and listing.floors_total is not None
             else ""
         )
-        event = "📉 " if ranked.event_kind == "price_drop" else ""
-        title = escape(listing.title)
-        if html_mode and listing.url:
+        event = "📉 " if ranked.event_kind in ("price_drop", "better_offer") else ""
+        title = escape(_truncate(listing.title, 180))
+        safe_url = _safe_url(listing.url)
+        if html_mode and safe_url:
             title = '<a href="{}">{}</a>'.format(
-                html.escape(listing.url, quote=True), title
+                html.escape(safe_url, quote=True), title
             )
-        elif listing.url:
-            title = "{} ({})".format(title, listing.url)
+        elif safe_url:
+            title = "{} ({})".format(title, safe_url)
+        old_price = ""
+        if ranked.old_price and ranked.old_price > listing.price:
+            old_price = " · было {}".format(
+                "{:,} ₽".format(ranked.old_price).replace(",", " ")
+            )
+        location = _truncate(
+            ", ".join(
+                part
+                for part in (
+                    listing.city,
+                    listing.district,
+                    listing.address,
+                )
+                if part
+            )
+            or "локация не указана",
+            300,
+        )
         lines.extend(
             [
                 "{}. {}{} — <b>{:.1f}/100</b>".format(
@@ -102,22 +118,11 @@ def render_digest(
                 else "{}. {}{} — {:.1f}/100".format(
                     index, event, title, ranked.score.total
                 ),
-                "{}{}{}{}".format(price, rooms, area, floor),
-                "📍 {}".format(
-                    escape(
-                        ", ".join(
-                            part
-                            for part in (
-                                listing.city,
-                                listing.district,
-                                listing.address,
-                            )
-                            if part
-                        )
-                        or "локация не указана"
-                    )
+                "{}{}{}{}{}".format(price, old_price, rooms, area, floor),
+                "📍 {}".format(escape(location)),
+                "Почему: {}".format(
+                    escape(_truncate("; ".join(ranked.score.explanation), 300))
                 ),
-                "Почему: {}".format(escape("; ".join(ranked.score.explanation))),
                 "",
             ]
         )
@@ -127,8 +132,8 @@ def render_digest(
 def _chunk_messages(
     profile: SearchProfile, listings: Sequence[RankedListing]
 ) -> Sequence[str]:
-    chunks = []
-    current = []
+    chunks: List[str] = []
+    current: List[RankedListing] = []
     for listing in listings:
         candidate = current + [listing]
         rendered = render_digest(profile, candidate, html_mode=True)
@@ -144,3 +149,18 @@ def _chunk_messages(
 
 def _format_area(value: float) -> str:
     return ("{:.1f}".format(value)).rstrip("0").rstrip(".")
+
+
+def _truncate(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _safe_url(value: str) -> str:
+    if not value or len(value) > 1000:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return value

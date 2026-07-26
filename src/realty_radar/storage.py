@@ -4,7 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from realty_radar.models import Listing
 
@@ -17,7 +17,18 @@ class SaveResult:
 
     @property
     def is_alert_candidate(self) -> bool:
-        return self.event_kind in ("new", "price_drop")
+        return self.event_kind in ("new", "price_drop", "better_offer")
+
+
+@dataclass(frozen=True)
+class PendingEvent:
+    event_key: str
+    entity_id: int
+    event_kind: str
+    listing: Listing
+    old_price: Optional[int]
+    created_at: str
+    updated_at: str
 
 
 class Storage:
@@ -63,6 +74,20 @@ class Storage:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS events (
+                event_key TEXT PRIMARY KEY,
+                entity_id INTEGER NOT NULL REFERENCES entities(id),
+                event_kind TEXT NOT NULL,
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                listing_json TEXT NOT NULL,
+                old_price INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);
+
             CREATE TABLE IF NOT EXISTS notifications (
                 event_key TEXT NOT NULL,
                 profile_id TEXT NOT NULL,
@@ -79,18 +104,25 @@ class Storage:
         with self.connection:
             offer = self.connection.execute(
                 """
-                SELECT id, entity_id, price
+                SELECT id, entity_id, price, listing_json
                 FROM offers
                 WHERE source = ? AND external_id = ?
                 """,
                 (listing.source, listing.external_id),
             ).fetchone()
             if offer:
-                old_price = int(offer["price"])
+                existing_price = int(offer["price"])
                 event_kind = "unchanged"
-                if listing.price > 0 and old_price > 0 and listing.price < old_price:
+                if (
+                    listing.price > 0
+                    and existing_price > 0
+                    and listing.price < existing_price
+                ):
                     event_kind = "price_drop"
-                elif listing.price != old_price:
+                elif listing.price != existing_price or (
+                    Listing.from_json(str(offer["listing_json"])).content_signature()
+                    != listing.content_signature()
+                ):
                     event_kind = "updated"
                 self.connection.execute(
                     """
@@ -107,11 +139,13 @@ class Storage:
                     ),
                 )
                 self._refresh_representative(int(offer["entity_id"]), now)
-                return SaveResult(
+                result = SaveResult(
                     entity_id=int(offer["entity_id"]),
                     event_kind=event_kind,
-                    old_price=old_price,
+                    old_price=existing_price,
                 )
+                self._record_event(result, listing, now)
+                return result
 
             entity = self.connection.execute(
                 "SELECT id FROM entities WHERE fingerprint = ?",
@@ -119,7 +153,27 @@ class Storage:
             ).fetchone()
             if entity:
                 entity_id = int(entity["id"])
-                event_kind = "duplicate"
+                previous_best = self.connection.execute(
+                    """
+                    SELECT MIN(price) AS price
+                    FROM offers
+                    WHERE entity_id = ? AND price > 0
+                    """,
+                    (entity_id,),
+                ).fetchone()
+                previous_price: Optional[int] = (
+                    int(previous_best["price"])
+                    if previous_best and previous_best["price"] is not None
+                    else None
+                )
+                if (
+                    listing.price > 0
+                    and previous_price is not None
+                    and listing.price < previous_price
+                ):
+                    event_kind = "better_offer"
+                else:
+                    event_kind = "duplicate"
             else:
                 cursor = self.connection.execute(
                     """
@@ -129,8 +183,11 @@ class Storage:
                     """,
                     (listing.fingerprint(), listing.to_json(), now, now),
                 )
+                if cursor.lastrowid is None:
+                    raise RuntimeError("SQLite did not return an entity id")
                 entity_id = int(cursor.lastrowid)
                 event_kind = "new"
+                previous_price = None
 
             self.connection.execute(
                 """
@@ -151,7 +208,72 @@ class Storage:
                 ),
             )
             self._refresh_representative(entity_id, now)
-            return SaveResult(entity_id=entity_id, event_kind=event_kind)
+            result = SaveResult(
+                entity_id=entity_id,
+                event_kind=event_kind,
+                old_price=previous_price,
+            )
+            self._record_event(result, listing, now)
+            return result
+
+    def _record_event(self, result: SaveResult, listing: Listing, now: str) -> None:
+        if result.event_kind == "unchanged":
+            return
+        if result.event_kind in ("price_drop", "better_offer"):
+            event_key = "{}:{}:{}:{}".format(
+                result.event_kind,
+                listing.source,
+                listing.external_id,
+                listing.price,
+            )
+            self.connection.execute(
+                """
+                INSERT OR IGNORE INTO events(
+                    event_key, entity_id, event_kind, source, external_id,
+                    listing_json, old_price, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_key,
+                    result.entity_id,
+                    result.event_kind,
+                    listing.source,
+                    listing.external_id,
+                    listing.to_json(),
+                    result.old_price,
+                    now,
+                    now,
+                ),
+            )
+            return
+
+        event_key = "entity:{}".format(result.entity_id)
+        self.connection.execute(
+            """
+            INSERT INTO events(
+                event_key, entity_id, event_kind, source, external_id,
+                listing_json, old_price, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_key) DO UPDATE SET
+                event_kind = excluded.event_kind,
+                source = excluded.source,
+                external_id = excluded.external_id,
+                listing_json = excluded.listing_json,
+                old_price = excluded.old_price,
+                updated_at = excluded.updated_at
+            """,
+            (
+                event_key,
+                result.entity_id,
+                result.event_kind,
+                listing.source,
+                listing.external_id,
+                listing.to_json(),
+                result.old_price,
+                now,
+                now,
+            ),
+        )
 
     def _refresh_representative(self, entity_id: int, now: str) -> None:
         representative = self.connection.execute(
@@ -208,9 +330,52 @@ class Storage:
         ).fetchone()
         return row is not None
 
-    def mark_notified(
-        self, event_key: str, profile_id: str, entity_id: int
-    ) -> None:
+    def entity_was_notified(self, entity_id: int, profile_id: str) -> bool:
+        row = self.connection.execute(
+            """
+            SELECT 1 FROM notifications
+            WHERE entity_id = ? AND profile_id = ?
+            LIMIT 1
+            """,
+            (entity_id, profile_id),
+        ).fetchone()
+        return row is not None
+
+    def pending_events(self, profile_id: str) -> Sequence[PendingEvent]:
+        rows = self.connection.execute(
+            """
+            SELECT
+                e.event_key,
+                e.entity_id,
+                e.event_kind,
+                e.listing_json,
+                e.old_price,
+                e.created_at,
+                e.updated_at
+            FROM events e
+            LEFT JOIN notifications n
+                ON n.event_key = e.event_key AND n.profile_id = ?
+            WHERE n.event_key IS NULL
+            ORDER BY e.updated_at ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        return tuple(
+            PendingEvent(
+                event_key=str(row["event_key"]),
+                entity_id=int(row["entity_id"]),
+                event_kind=str(row["event_kind"]),
+                listing=Listing.from_json(str(row["listing_json"])),
+                old_price=(
+                    int(row["old_price"]) if row["old_price"] is not None else None
+                ),
+                created_at=str(row["created_at"]),
+                updated_at=str(row["updated_at"]),
+            )
+            for row in rows
+        )
+
+    def mark_notified(self, event_key: str, profile_id: str, entity_id: int) -> None:
         with self.connection:
             self.connection.execute(
                 """
@@ -221,10 +386,24 @@ class Storage:
                 (event_key, profile_id, entity_id, _now_text()),
             )
 
+    def mark_entity_events_notified(self, profile_id: str, entity_id: int) -> None:
+        now = _now_text()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT OR IGNORE INTO notifications(
+                    event_key, profile_id, entity_id, sent_at
+                )
+                SELECT event_key, ?, entity_id, ?
+                FROM events
+                WHERE entity_id = ?
+                """,
+                (profile_id, now, entity_id),
+            )
+
     def close(self) -> None:
         self.connection.close()
 
 
 def _now_text() -> str:
     return datetime.now(timezone.utc).isoformat()
-

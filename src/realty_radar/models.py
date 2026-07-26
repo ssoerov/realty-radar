@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 
 class PropertyType(str, Enum):
@@ -36,17 +37,20 @@ def utc_now() -> datetime:
 
 
 def parse_datetime(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        result = value
-    elif isinstance(value, (int, float)):
-        result = datetime.fromtimestamp(value, tz=timezone.utc)
-    elif isinstance(value, str) and value.strip():
-        normalized = value.strip()
-        if normalized.isdigit():
-            result = datetime.fromtimestamp(int(normalized), tz=timezone.utc)
+    try:
+        if isinstance(value, datetime):
+            result = value
+        elif isinstance(value, (int, float)):
+            result = datetime.fromtimestamp(value, tz=timezone.utc)
+        elif isinstance(value, str) and value.strip():
+            normalized = value.strip()
+            if normalized.isdigit():
+                result = datetime.fromtimestamp(int(normalized), tz=timezone.utc)
+            else:
+                result = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
         else:
-            result = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
-    else:
+            result = utc_now()
+    except (OverflowError, TypeError, ValueError):
         result = utc_now()
     if result.tzinfo is None:
         result = result.replace(tzinfo=timezone.utc)
@@ -56,13 +60,30 @@ def parse_datetime(value: Any) -> datetime:
 def _optional_int(value: Any) -> Optional[int]:
     if value in (None, ""):
         return None
-    return int(float(value))
+    try:
+        numeric = float(value)
+        return int(numeric) if math.isfinite(numeric) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _optional_float(value: Any) -> Optional[float]:
     if value in (None, ""):
         return None
-    return float(value)
+    try:
+        numeric = float(value)
+        return numeric if math.isfinite(numeric) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _price(value: Any) -> int:
+    parsed = _optional_int(value)
+    return max(0, parsed or 0)
+
+
+def _sequence(value: Any) -> Sequence[Any]:
+    return value if isinstance(value, (list, tuple)) else ()
 
 
 @dataclass(frozen=True)
@@ -142,7 +163,7 @@ class Listing:
             address=str(data.get("address") or "").strip(),
             latitude=_optional_float(data.get("latitude")),
             longitude=_optional_float(data.get("longitude")),
-            price=max(0, int(float(data.get("price") or 0))),
+            price=_price(data.get("price")),
             currency=str(data.get("currency") or "RUB").upper(),
             rooms=_optional_int(data.get("rooms")),
             area=_optional_float(data.get("area")),
@@ -155,8 +176,12 @@ class Listing:
             seller_type=seller_type,
             published_at=parse_datetime(data.get("published_at")),
             discovered_at=parse_datetime(data.get("discovered_at")),
-            photos=tuple(str(item) for item in (data.get("photos") or [])),
-            attributes=dict(data.get("attributes") or {}),
+            photos=tuple(str(item) for item in _sequence(data.get("photos"))),
+            attributes=(
+                dict(data.get("attributes") or {})
+                if isinstance(data.get("attributes") or {}, dict)
+                else {}
+            ),
         )
 
     @classmethod
@@ -179,6 +204,12 @@ class Listing:
         data["discovered_at"] = self.discovered_at.isoformat()
         return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
+    def content_signature(self) -> str:
+        data = json.loads(self.to_json())
+        data.pop("discovered_at", None)
+        canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     @property
     def price_per_sqm(self) -> Optional[int]:
         if not self.area or self.area <= 0 or self.price <= 0:
@@ -198,7 +229,7 @@ class Listing:
         false merges at the cost of occasionally showing a duplicate.
         """
         city = _normalize_text(self.city)
-        address = _normalize_text(self.address)
+        address = _normalize_address(self.address)
         district = _normalize_text(self.district)
         area = "" if self.area is None else str(round(self.area))
         rooms = "" if self.rooms is None else str(self.rooms)
@@ -226,6 +257,14 @@ class Listing:
 def _normalize_text(value: str) -> str:
     lowered = value.lower().replace("ё", "е")
     return re.sub(r"[^a-zа-я0-9]+", "", lowered)
+
+
+def _normalize_address(value: str) -> str:
+    normalized = value.lower().replace("ё", "е")
+    normalized = re.sub(r"\b(?:дом|д)\.?\s*(?=\d)", "", normalized)
+    normalized = re.sub(r"\b(?:корпус|корп)\.?\s*(?=\d)", "к", normalized)
+    normalized = re.sub(r"\b(?:строение|стр)\.?\s*(?=\d)", "с", normalized)
+    return re.sub(r"[^a-zа-я0-9]+", "", normalized)
 
 
 @dataclass(frozen=True)

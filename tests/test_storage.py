@@ -30,7 +30,46 @@ class StorageTests(unittest.TestCase):
         self.assertEqual("price_drop", price_drop.event_kind)
         self.assertEqual(21_900_000, price_drop.old_price)
 
+    def test_cheaper_cross_source_duplicate_is_better_offer(self) -> None:
+        first = self.storage.save_listing(make_listing())
+        better = self.storage.save_listing(
+            make_listing(
+                source="other",
+                external_id="B",
+                url="https://other/B",
+                price=20_000_000,
+            )
+        )
+        self.assertEqual(first.entity_id, better.entity_id)
+        self.assertEqual("better_offer", better.event_kind)
+        self.assertEqual(21_900_000, better.old_price)
+
+    def test_addressless_cross_source_items_remain_separate(self) -> None:
+        first = self.storage.save_listing(
+            make_listing(address="", source="one", external_id="same")
+        )
+        second = self.storage.save_listing(
+            make_listing(address="", source="two", external_id="same")
+        )
+        self.assertNotEqual(first.entity_id, second.entity_id)
+
+    def test_pending_outbox_is_acknowledged_per_profile(self) -> None:
+        result = self.storage.save_listing(make_listing())
+        pending_a = self.storage.pending_events("a")
+        pending_b = self.storage.pending_events("b")
+        self.assertEqual(1, len(pending_a))
+        self.assertEqual(1, len(pending_b))
+        self.storage.mark_entity_events_notified("a", result.entity_id)
+        self.assertEqual(0, len(self.storage.pending_events("a")))
+        self.assertEqual(1, len(self.storage.pending_events("b")))
+
+    def test_source_cursor_round_trip(self) -> None:
+        self.assertIsNone(self.storage.get_cursor("source"))
+        self.storage.set_cursor("source", "42")
+        self.assertEqual("42", self.storage.get_cursor("source"))
+        self.storage.set_cursor("source", None)
+        self.assertEqual("42", self.storage.get_cursor("source"))
+
 
 if __name__ == "__main__":
     unittest.main()
-

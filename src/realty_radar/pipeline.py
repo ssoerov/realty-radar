@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import logging
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass
-from typing import DefaultDict, Dict, List, Sequence, Tuple
+from typing import Dict, Sequence, Tuple
 
 from realty_radar.filters import apply_filters
 from realty_radar.models import RankedListing, SearchProfile
 from realty_radar.notifiers.base import Notifier
 from realty_radar.ranking import rank_listing
 from realty_radar.sources.base import ListingSource
-from realty_radar.storage import Storage
-
+from realty_radar.storage import PendingEvent, Storage
 
 LOGGER = logging.getLogger(__name__)
 
@@ -23,6 +22,7 @@ class PipelineStats:
     new_entities: int
     duplicates: int
     price_drops: int
+    better_offers: int
     matched: int
     notified: int
     source_errors: int
@@ -47,9 +47,6 @@ class Pipeline:
     def run_once(self) -> PipelineStats:
         counters: Counter = Counter()
         filtered: Counter = Counter()
-        candidates: DefaultDict[
-            str, List[Tuple[str, RankedListing]]
-        ] = defaultdict(list)
 
         for source in self.sources:
             try:
@@ -65,55 +62,54 @@ class Pipeline:
                 result = self.storage.save_listing(listing)
                 counters["stored"] += 1
                 counters[result.event_kind] += 1
-                if not result.is_alert_candidate:
-                    continue
-
-                event_key = _event_key(
-                    result.event_kind,
-                    result.entity_id,
-                    listing.source,
-                    listing.external_id,
-                    listing.price,
-                )
-                for profile in self.profiles:
-                    decision = apply_filters(listing, profile.filters)
-                    if not decision.accepted:
-                        filtered.update(decision.reasons)
-                        continue
-                    if self.storage.notification_exists(event_key, profile.id):
-                        continue
-                    score = rank_listing(listing, profile.ranking, profile.filters)
-                    candidates[profile.id].append(
-                        (
-                            event_key,
-                            RankedListing(
-                                entity_id=result.entity_id,
-                                listing=listing,
-                                score=score,
-                                event_kind=result.event_kind,
-                                old_price=result.old_price,
-                            ),
-                        )
-                    )
-                    counters["matched"] += 1
             self.storage.set_cursor(source.source_id, batch.cursor)
 
         for profile in self.profiles:
+            selected: Dict[int, Tuple[PendingEvent, RankedListing]] = {}
+            for event in self.storage.pending_events(profile.id):
+                is_price_event = event.event_kind in (
+                    "price_drop",
+                    "better_offer",
+                )
+                if not is_price_event and self.storage.entity_was_notified(
+                    event.entity_id, profile.id
+                ):
+                    continue
+                decision = apply_filters(event.listing, profile.filters)
+                if not decision.accepted:
+                    filtered.update(decision.reasons)
+                    continue
+                ranked_event = RankedListing(
+                    entity_id=event.entity_id,
+                    listing=event.listing,
+                    score=rank_listing(event.listing, profile.ranking, profile.filters),
+                    event_kind=event.event_kind,
+                    old_price=event.old_price,
+                )
+                existing = selected.get(event.entity_id)
+                if existing is None or _prefer_event(event, existing[0]):
+                    selected[event.entity_id] = (event, ranked_event)
+
+            counters["matched"] += len(selected)
             ranked = sorted(
-                candidates.get(profile.id, []),
+                selected.values(),
                 key=lambda pair: pair[1].score.total,
                 reverse=True,
             )[: self.digest_limit]
             if not ranked:
                 continue
-            delivered = self.notifier.send_digest(
-                profile, [item for _, item in ranked]
-            )
+            try:
+                delivered = self.notifier.send_digest(
+                    profile, [item for _, item in ranked]
+                )
+            except Exception:
+                delivered = False
+                LOGGER.exception("Notifier raised for profile '%s'", profile.id)
             if not delivered:
                 LOGGER.error("Notifier failed for profile '%s'", profile.id)
                 continue
-            for event_key, item in ranked:
-                self.storage.mark_notified(event_key, profile.id, item.entity_id)
+            for _, item in ranked:
+                self.storage.mark_entity_events_notified(profile.id, item.entity_id)
                 counters["notified"] += 1
 
         return PipelineStats(
@@ -122,6 +118,7 @@ class Pipeline:
             new_entities=counters["new"],
             duplicates=counters["duplicate"],
             price_drops=counters["price_drop"],
+            better_offers=counters["better_offer"],
             matched=counters["matched"],
             notified=counters["notified"],
             source_errors=counters["source_errors"],
@@ -129,14 +126,9 @@ class Pipeline:
         )
 
 
-def _event_key(
-    event_kind: str,
-    entity_id: int,
-    source: str,
-    external_id: str,
-    price: int,
-) -> str:
-    if event_kind == "new":
-        return "new:{}".format(entity_id)
-    return "price_drop:{}:{}:{}".format(source, external_id, price)
-
+def _prefer_event(candidate: PendingEvent, existing: PendingEvent) -> bool:
+    candidate_is_price = candidate.event_kind in ("price_drop", "better_offer")
+    existing_is_price = existing.event_kind in ("price_drop", "better_offer")
+    if candidate_is_price != existing_is_price:
+        return candidate_is_price
+    return candidate.updated_at >= existing.updated_at

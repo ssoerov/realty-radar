@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from typing import Any, Dict
 
-
 URL_RE = re.compile(r"https?://[^\s<>()]+")
 
 
@@ -19,15 +18,19 @@ def parse_listing_text(
     url_match = URL_RE.search(clean)
     price = _parse_price(clean)
     rooms = _parse_rooms(clean)
-    area = _match_float(
-        r"(\d{1,3}(?:[.,]\d+)?)\s*(?:м²|м2|кв\.?\s*м)", clean
-    )
+    area = _match_float(r"(\d{1,3}(?:[.,]\d+)?)\s*(?:м²|м2|кв\.?\s*м)", clean)
     floor_match = re.search(
         r"(?<!\d)(\d{1,2})\s*/\s*(\d{1,2})\s*(?:эт|этаж)", clean, re.I
     )
-    transit = _match_int(
-        r"(\d{1,2})\s*мин(?:ут[аы]?)?.{0,25}(?:метро|м\.)", clean
-    )
+    if floor_match is None:
+        floor_match = re.search(
+            r"(?:этаж)\s*[:\-]?\s*(\d{1,2})\s*(?:из|/)\s*(\d{1,2})",
+            clean,
+            re.I,
+        )
+    transit = _match_int(r"(\d{1,2})\s*мин(?:ут[аы]?)?.{0,25}(?:метро|м\.)", clean)
+    if transit is None:
+        transit = _match_int(r"(?:метро|м\.).{0,25}?(\d{1,2})\s*мин(?:ут[аы]?)?", clean)
     year = _match_int(r"(?:год|построен\w*)\s*[:\-]?\s*((?:19|20)\d{2})", clean)
 
     return {
@@ -60,7 +63,9 @@ def _parse_price(text: str) -> int:
     if millions:
         return round(float(millions.group(1).replace(",", ".")) * 1_000_000)
     rubles = re.search(
-        r"(?<!\d)(\d[\d \u00a0]{4,})\s*(?:₽|руб(?:\.|лей|ля)?)", text, re.I
+        r"(?<!\d)(\d[\d .\u00a0]{4,})\s*(?:₽|р\.|руб(?:\.|лей|ля)?)",
+        text,
+        re.I,
     )
     if rubles:
         return int(re.sub(r"\D", "", rubles.group(1)))
@@ -71,7 +76,9 @@ def _parse_rooms(text: str) -> Any:
     if re.search(r"\bстуди[яиюе]\b", text, re.I):
         return 0
     match = re.search(
-        r"(?<!\d)([1-9])\s*(?:-|–|—|\s)?(?:комн|ккв|к\.?\s*кв)", text, re.I
+        r"(?<!\d)([1-9])\s*(?:-|–|—|\s)?(?:комн|ккв|к\.?\s*кв|к(?=\s*кварт))",
+        text,
+        re.I,
     )
     if match:
         return int(match.group(1))
@@ -107,11 +114,12 @@ def _parse_seller(text: str) -> str:
 
 def _line_value(lines: Any, prefixes: Any) -> str:
     for line in lines:
-        lowered = line.casefold()
+        candidate = re.sub(r"^[^0-9A-Za-zА-Яа-яЁё]+", "", line)
+        lowered = candidate.casefold()
         for prefix in prefixes:
             normalized = prefix.casefold()
             if lowered.startswith(normalized):
-                return line[len(prefix) :].lstrip(" :—-")
+                return candidate[len(prefix) :].lstrip(" :—-")
     return ""
 
 

@@ -25,10 +25,13 @@ def rank_listing(
     total_weight = sum(max(0.0, value) for value in config.weights.values())
     weighted = 0.0
     if total_weight > 0:
-        weighted = sum(
-            components.get(name, 0.0) * max(0.0, weight)
-            for name, weight in config.weights.items()
-        ) / total_weight
+        weighted = (
+            sum(
+                components.get(name, 0.0) * max(0.0, weight)
+                for name, weight in config.weights.items()
+            )
+            / total_weight
+        )
     total = round(_clamp(weighted) * 100, 1)
     explanation = _explain(listing, components)
     return ScoreBreakdown(
@@ -83,9 +86,7 @@ def _transit_score(listing: Listing, filters: SearchFilters) -> float:
     return _clamp(1.0 - max(0, listing.transit_minutes - 5) / max(1, limit))
 
 
-def _freshness_score(
-    listing: Listing, config: RankingConfig, now: datetime
-) -> float:
+def _freshness_score(listing: Listing, config: RankingConfig, now: datetime) -> float:
     age_hours = max(0.0, (now - listing.published_at).total_seconds() / 3600)
     half_life = max(1.0, config.freshness_half_life_hours)
     return math.pow(0.5, age_hours / half_life)
@@ -112,8 +113,7 @@ def _explain(listing: Listing, components: Dict[str, float]) -> List[str]:
     }
     strongest = sorted(components.items(), key=lambda pair: pair[1], reverse=True)[:2]
     explanation = [
-        "{}: {:.0f}/100".format(labels[name], value * 100)
-        for name, value in strongest
+        "{}: {:.0f}/100".format(labels[name], value * 100) for name, value in strongest
     ]
     if listing.price_per_sqm:
         explanation.append("{:,} ₽/м²".format(listing.price_per_sqm).replace(",", " "))
@@ -122,4 +122,3 @@ def _explain(listing: Listing, components: Dict[str, float]) -> List[str]:
 
 def _clamp(value: float) -> float:
     return max(0.0, min(1.0, value))
-

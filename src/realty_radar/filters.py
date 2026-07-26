@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List
+from typing import List, Sequence
 
 from realty_radar.models import DealType, FilterDecision, Listing, SearchFilters
 
@@ -76,6 +76,6 @@ def apply_filters(listing: Listing, filters: SearchFilters) -> FilterDecision:
     return FilterDecision(accepted=not reasons, reasons=tuple(reasons))
 
 
-def _contains_ci(values: object, actual: str) -> bool:
+def _contains_ci(values: Sequence[object], actual: str) -> bool:
     normalized = actual.casefold().strip()
     return any(str(item).casefold().strip() == normalized for item in values)

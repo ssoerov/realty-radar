@@ -19,6 +19,14 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+dev = [
+  "bandit==1.8.6",
+  "coverage==7.10.7",
+  "mypy==1.19.1",
+  "ruff==0.16.0",
+]
+
 [project.scripts]
 realty-radar = "realty_radar.cli:main"
 
@@ -28,3 +36,16 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff]
+target-version = "py39"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "SIM", "DTZ"]
+
+[tool.mypy]
+python_version = "3.9"
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true

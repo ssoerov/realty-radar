@@ -23,3 +23,40 @@ jobs:
         run: PYTHONPATH=src python -m unittest discover -s tests -v
       - name: CLI smoke test
         run: PYTHONPATH=src python -m realty_radar validate-config --config config.example.toml
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+          cache: pip
+      - name: Install project and validation tools
+        run: python -m pip install ".[dev]"
+      - name: Ruff
+        run: |
+          ruff format --check src tests
+          ruff check src tests
+      - name: Mypy
+        run: mypy src/realty_radar
+      - name: Bandit
+        run: bandit -q -r src/realty_radar
+      - name: Coverage
+        run: |
+          PYTHONPATH=src coverage run --branch --source=src/realty_radar -m unittest discover -s tests
+          coverage report --fail-under=85
+      - name: Installed CLI
+        run: realty-radar validate-config --config config.example.toml
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --tag realty-radar:test .
+      - name: Container CLI smoke test
+        run: >-
+          docker run --rm realty-radar:test
+          python -m realty_radar validate-config
+          --config /app/config.example.toml

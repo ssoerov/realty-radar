@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Mapping, Sequence
+from typing import Any, Mapping, Sequence
+from urllib.parse import urlparse
 
 from realty_radar.models import (
     RankingConfig,
@@ -13,9 +16,9 @@ from realty_radar.models import (
 )
 
 try:
-    import tomllib  # type: ignore
+    import tomllib as _tomllib  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - exercised on Python 3.9/3.10
-    tomllib = None  # type: ignore
+    _tomllib = None
 
 
 @dataclass(frozen=True)
@@ -54,8 +57,8 @@ class Config:
 def load_config(path_value: str) -> Config:
     path = Path(path_value).expanduser().resolve()
     with path.open("rb") as config_file:
-        if tomllib is not None:
-            raw = tomllib.load(config_file)
+        if _tomllib is not None:
+            raw = _tomllib.load(config_file)
         else:
             from realty_radar import toml_loader
 
@@ -79,9 +82,7 @@ def load_config(path_value: str) -> Config:
         enabled=bool(telegram_raw.get("enabled", False)),
         bot_token=str(telegram_raw.get("bot_token") or ""),
         chat_id=str(telegram_raw.get("chat_id") or ""),
-        disable_notification=bool(
-            telegram_raw.get("disable_notification", True)
-        ),
+        disable_notification=bool(telegram_raw.get("disable_notification", True)),
     )
 
     profiles = []
@@ -140,6 +141,80 @@ def validate_config(config: Config) -> None:
         errors.append("profile ids must be unique")
     if len({source.id for source in config.sources}) != len(config.sources):
         errors.append("source ids must be unique")
+    for profile in config.profiles:
+        prefix = "profile '{}'".format(profile.id or "<empty>")
+        if not profile.id.strip():
+            errors.append("profile id must not be empty")
+        filters = profile.filters
+        _validate_range(errors, prefix, "price", filters.price_min, filters.price_max)
+        _validate_range(errors, prefix, "area", filters.area_min, filters.area_max)
+        _validate_range(errors, prefix, "year", filters.year_min, filters.year_max)
+        if any(room < 0 for room in filters.rooms):
+            errors.append("{} rooms must be non-negative".format(prefix))
+        if filters.max_transit_minutes is not None and filters.max_transit_minutes < 0:
+            errors.append("{} max_transit_minutes must be non-negative".format(prefix))
+        if filters.year_min is not None and filters.year_min < 1700:
+            errors.append("{} year_min is implausible".format(prefix))
+        if (
+            filters.year_max is not None
+            and filters.year_max > datetime.now(timezone.utc).year + 10
+        ):
+            errors.append("{} year_max is implausible".format(prefix))
+        for name, weight in profile.ranking.weights.items():
+            if not math.isfinite(weight) or weight < 0:
+                errors.append(
+                    "{} ranking weight '{}' must be finite and non-negative".format(
+                        prefix, name
+                    )
+                )
+        for name, value in (
+            ("target_price", profile.ranking.target_price),
+            ("target_area", profile.ranking.target_area),
+            ("target_price_per_sqm", profile.ranking.target_price_per_sqm),
+        ):
+            if value is not None and value <= 0:
+                errors.append("{} {} must be positive".format(prefix, name))
+        if profile.ranking.freshness_half_life_hours <= 0:
+            errors.append(
+                "{} freshness_half_life_hours must be positive".format(prefix)
+            )
+
+    allowed_kinds = {
+        "json_feed",
+        "rss",
+        "telegram_export",
+        "telegram_bot_updates",
+    }
+    for source in config.sources:
+        prefix = "source '{}'".format(source.id or "<empty>")
+        if not source.id.strip():
+            errors.append("source id must not be empty")
+        if source.kind not in allowed_kinds:
+            errors.append("{} has unsupported kind '{}'".format(prefix, source.kind))
+            continue
+        options = source.options
+        if source.kind in ("json_feed", "rss"):
+            path = str(options.get("path") or "")
+            url = str(options.get("url") or "")
+            if bool(path) == bool(url):
+                errors.append("{} requires exactly one of path or url".format(prefix))
+            if path and not Path(path).is_file():
+                errors.append("{} path does not exist: {}".format(prefix, path))
+            if url and not _is_safe_feed_url(url):
+                errors.append("{} remote URL must use HTTPS".format(prefix))
+            headers = options.get("headers", {})
+            if headers is not None and not isinstance(headers, dict):
+                errors.append("{} headers must be an inline table".format(prefix))
+        elif source.kind == "telegram_export":
+            path = str(options.get("path") or "")
+            if not path or not Path(path).is_file():
+                errors.append("{} export path must exist".format(prefix))
+        elif source.kind == "telegram_bot_updates":
+            if not str(options.get("bot_token") or ""):
+                errors.append("{} bot_token is required".format(prefix))
+            channels = options.get("channels")
+            if not isinstance(channels, list) or not channels:
+                errors.append("{} channels must be a non-empty array".format(prefix))
     if config.telegram.enabled:
         if not config.telegram.bot_token:
             errors.append("telegram.bot_token is required when Telegram is enabled")
@@ -147,6 +222,32 @@ def validate_config(config: Config) -> None:
             errors.append("telegram.chat_id is required when Telegram is enabled")
     if errors:
         raise ValueError("Invalid config: " + "; ".join(errors))
+
+
+def _validate_range(
+    errors: list,
+    prefix: str,
+    name: str,
+    minimum: Any,
+    maximum: Any,
+) -> None:
+    if minimum is not None and minimum < 0:
+        errors.append("{} {}_min must be non-negative".format(prefix, name))
+    if maximum is not None and maximum < 0:
+        errors.append("{} {}_max must be non-negative".format(prefix, name))
+    if minimum is not None and maximum is not None and minimum > maximum:
+        errors.append("{} {}_min exceeds {}_max".format(prefix, name, name))
+
+
+def _is_safe_feed_url(value: str) -> bool:
+    parsed = urlparse(value)
+    if parsed.scheme == "https":
+        return bool(parsed.netloc)
+    return parsed.scheme == "http" and parsed.hostname in (
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    )
 
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
@@ -160,4 +261,3 @@ def _expand_env(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _expand_env(item) for key, item in value.items()}
     return value
-

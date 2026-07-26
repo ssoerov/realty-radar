@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 
 def loads(raw: str) -> Dict[str, Any]:
@@ -154,4 +154,3 @@ def _split_top_level(value: str) -> List[str]:
     if tail:
         items.append(tail)
     return items
-

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from realty_radar.models import Listing, SourceBatch
 from realty_radar.sources.base import ListingSource
-from realty_radar.sources.http import post_form_json
+from realty_radar.sources.http import post_form_json, read_local_bytes
 from realty_radar.sources.text_parser import parse_listing_text
 
 
@@ -16,16 +15,18 @@ class TelegramExportSource(ListingSource):
         source_id: str,
         path: str,
         channel: str = "",
+        chat_name: str = "",
         default_city: str = "",
     ):
         super().__init__(source_id)
         self.path = path
         self.channel = channel.lstrip("@")
+        self.chat_name = chat_name
         self.default_city = default_city
 
     def fetch(self, cursor: Optional[str] = None) -> SourceBatch:
-        payload = json.loads(Path(self.path).read_text(encoding="utf-8"))
-        messages = _extract_export_messages(payload)
+        payload = json.loads(read_local_bytes(self.path).decode("utf-8"))
+        messages = _extract_export_messages(payload, self.chat_name)
         after = int(cursor) if cursor else -1
         listings = []
         highest = after
@@ -98,17 +99,17 @@ class TelegramBotUpdatesSource(ListingSource):
             chat = post.get("chat") or {}
             username = str(chat.get("username") or "").casefold()
             chat_id = str(chat.get("id") or "")
-            if self.channels and username not in self.channels and chat_id not in self.channels:
+            if (
+                self.channels
+                and username not in self.channels
+                and chat_id not in self.channels
+            ):
                 continue
             text = str(post.get("text") or post.get("caption") or "")
             if not text.strip():
                 continue
             message_id = int(post.get("message_id") or 0)
-            url = (
-                "https://t.me/{}/{}".format(username, message_id)
-                if username
-                else ""
-            )
+            url = "https://t.me/{}/{}".format(username, message_id) if username else ""
             parsed = parse_listing_text(
                 text=text,
                 external_id="{}:{}".format(chat_id, message_id),
@@ -125,15 +126,32 @@ class TelegramBotUpdatesSource(ListingSource):
         return SourceBatch(listings=tuple(listings), cursor=next_cursor)
 
 
-def _extract_export_messages(payload: Any) -> List[Mapping[str, Any]]:
+def _extract_export_messages(
+    payload: Any, chat_name: str = ""
+) -> List[Mapping[str, Any]]:
     if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
         return payload["messages"]
-    chats = payload.get("chats", {}).get("list", []) if isinstance(payload, dict) else []
-    messages: List[Mapping[str, Any]] = []
-    for chat in chats:
-        if isinstance(chat, dict):
-            messages.extend(chat.get("messages") or [])
-    return messages
+    chats = (
+        payload.get("chats", {}).get("list", []) if isinstance(payload, dict) else []
+    )
+    valid_chats = [chat for chat in chats if isinstance(chat, dict)]
+    if chat_name:
+        valid_chats = [
+            chat
+            for chat in valid_chats
+            if str(chat.get("name") or "").casefold() == chat_name.casefold()
+        ]
+        if not valid_chats:
+            raise ValueError(
+                "Telegram export does not contain chat '{}'".format(chat_name)
+            )
+    elif len(valid_chats) > 1:
+        raise ValueError(
+            "Full Telegram export contains multiple chats; set source.chat_name"
+        )
+    if not valid_chats:
+        return []
+    return list(valid_chats[0].get("messages") or [])
 
 
 def _flatten_export_text(value: Any) -> str:

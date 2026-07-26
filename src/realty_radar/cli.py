@@ -4,10 +4,11 @@ import argparse
 import logging
 import sys
 import time
-from dataclasses import asdict
+from typing import Optional, Sequence
 
 from realty_radar.config import Config, load_config
 from realty_radar.notifiers import ConsoleNotifier, TelegramNotifier
+from realty_radar.notifiers.base import Notifier
 from realty_radar.pipeline import Pipeline
 from realty_radar.sources import build_source
 from realty_radar.storage import Storage
@@ -29,13 +30,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: object = None) -> None:
+def main(argv: Optional[Sequence[str]] = None) -> None:
     args = build_parser().parse_args(argv)
     try:
         config = load_config(args.config)
     except (OSError, ValueError) as exc:
         print("Configuration error: {}".format(exc), file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None
     _configure_logging(config)
 
     if args.command == "validate-config":
@@ -66,9 +67,8 @@ def main(argv: object = None) -> None:
 
 
 def _build_pipeline(config: Config, storage: Storage) -> Pipeline:
-    sources = [
-        build_source(source) for source in config.sources if source.enabled
-    ]
+    sources = [build_source(source) for source in config.sources if source.enabled]
+    notifier: Notifier
     if config.telegram.enabled:
         notifier = TelegramNotifier(
             bot_token=config.telegram.bot_token,
@@ -90,11 +90,12 @@ def _run_cycle(pipeline: Pipeline) -> None:
     stats = pipeline.run_once()
     logging.getLogger(__name__).info(
         "Cycle complete: fetched=%s new=%s duplicates=%s price_drops=%s "
-        "matched=%s notified=%s source_errors=%s",
+        "better_offers=%s matched=%s notified=%s source_errors=%s",
         stats.fetched,
         stats.new_entities,
         stats.duplicates,
         stats.price_drops,
+        stats.better_offers,
         stats.matched,
         stats.notified,
         stats.source_errors,
@@ -107,4 +108,3 @@ def _configure_logging(config: Config) -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-

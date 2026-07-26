@@ -23,4 +23,3 @@ def build_source(settings: SourceSettings) -> ListingSource:
     raise ValueError(
         "Unsupported source kind '{}' for '{}'".format(settings.kind, settings.id)
     )
-

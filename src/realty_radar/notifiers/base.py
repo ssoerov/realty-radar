@@ -12,4 +12,3 @@ class Notifier(ABC):
         self, profile: SearchProfile, listings: Sequence[RankedListing]
     ) -> bool:
         raise NotImplementedError
-

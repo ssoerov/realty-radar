@@ -66,6 +66,7 @@ default_city = "Москва"
 # enabled = true
 # path = "data/inbox/result.json"
 # channel = "@example_realty"
+# chat_name = "Название канала в Telegram export"
 # default_city = "Москва"
 
 # Live posts delivered by Telegram Bot API. The bot must be present in each
@@ -77,4 +78,3 @@ default_city = "Москва"
 # bot_token = "${TELEGRAM_SOURCE_BOT_TOKEN}"
 # channels = ["@example_realty"]
 # default_city = "Москва"
-

@@ -27,4 +27,3 @@ def make_listing(**overrides: Any) -> Listing:
     }
     values.update(overrides)
     return Listing(**values)
-
