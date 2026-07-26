@@ -124,6 +124,36 @@ class SourceTests(unittest.TestCase):
             batch = TelegramExportSource("tg", str(path), chat_name="Two").fetch()
         self.assertEqual((), batch.listings)
 
+    def test_telegram_parser_templates_are_isolated_per_source(self) -> None:
+        payload = {
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "text": "Прайс A: 20\nПрайс B: 22",
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "result.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            source_a = TelegramExportSource(
+                "a",
+                str(path),
+                parser_patterns={"price": r"Прайс A:\s*(\d+)"},
+                parser_multipliers={"price": 1_000_000},
+            )
+            source_b = TelegramExportSource(
+                "b",
+                str(path),
+                parser_patterns={"price": r"Прайс B:\s*(\d+)"},
+                parser_multipliers={"price": 1_000_000},
+            )
+            price_a = source_a.fetch().listings[0].price
+            price_b = source_b.fetch().listings[0].price
+        self.assertEqual(20_000_000, price_a)
+        self.assertEqual(22_000_000, price_b)
+
     @patch("realty_radar.sources.telegram.post_form_json")
     def test_telegram_bot_filters_channels_and_advances_cursor(self, request) -> None:
         request.return_value = {

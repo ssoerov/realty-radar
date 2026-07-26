@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from realty_radar.models import Listing
 
@@ -29,6 +30,16 @@ class PendingEvent:
     old_price: Optional[int]
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    id: int
+    started_at: str
+    finished_at: str
+    status: str
+    stats: Mapping[str, Any]
+    error: str
 
 
 class Storage:
@@ -95,6 +106,18 @@ class Storage:
                 sent_at TEXT NOT NULL,
                 PRIMARY KEY(event_key, profile_id)
             );
+
+            CREATE TABLE IF NOT EXISTS run_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                stats_json TEXT NOT NULL,
+                error TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_run_history_finished
+                ON run_history(finished_at DESC);
             """
         )
         self.connection.commit()
@@ -400,6 +423,94 @@ class Storage:
                 """,
                 (profile_id, now, entity_id),
             )
+
+    def record_run(
+        self,
+        started_at: str,
+        finished_at: str,
+        status: str,
+        stats: Mapping[str, Any],
+        error: str = "",
+    ) -> None:
+        if status not in ("success", "degraded", "failed"):
+            raise ValueError("Unsupported run status '{}'".format(status))
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO run_history(
+                    started_at, finished_at, status, stats_json, error
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    started_at,
+                    finished_at,
+                    status,
+                    json.dumps(dict(stats), ensure_ascii=False, sort_keys=True),
+                    error[:2000],
+                ),
+            )
+
+    def latest_run(self) -> Optional[RunRecord]:
+        row = self.connection.execute(
+            """
+            SELECT id, started_at, finished_at, status, stats_json, error
+            FROM run_history
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            return None
+        stats = json.loads(str(row["stats_json"]))
+        return RunRecord(
+            id=int(row["id"]),
+            started_at=str(row["started_at"]),
+            finished_at=str(row["finished_at"]),
+            status=str(row["status"]),
+            stats=stats if isinstance(stats, dict) else {},
+            error=str(row["error"]),
+        )
+
+    def operational_metrics(self, profile_ids: Sequence[str]) -> Dict[str, int]:
+        rows = self.connection.execute(
+            """
+            SELECT 'entities' AS name, COUNT(*) AS count FROM entities
+            UNION ALL
+            SELECT 'offers', COUNT(*) FROM offers
+            UNION ALL
+            SELECT 'events', COUNT(*) FROM events
+            UNION ALL
+            SELECT 'notifications', COUNT(*) FROM notifications
+            UNION ALL
+            SELECT 'run_history', COUNT(*) FROM run_history
+            """
+        ).fetchall()
+        metrics = {str(row["name"]): int(row["count"]) for row in rows}
+        cursor_row = self.connection.execute(
+            "SELECT COUNT(*) AS count FROM source_state"
+        ).fetchone()
+        metrics["source_cursors"] = int(cursor_row["count"])
+        metrics["pending_notifications"] = sum(
+            self._pending_event_count(profile_id) for profile_id in profile_ids
+        )
+        return metrics
+
+    def _pending_event_count(self, profile_id: str) -> int:
+        row = self.connection.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM events e
+            LEFT JOIN notifications n
+                ON n.event_key = e.event_key AND n.profile_id = ?
+            WHERE n.event_key IS NULL
+            """,
+            (profile_id,),
+        ).fetchone()
+        return int(row["count"])
+
+    def quick_check(self) -> str:
+        row = self.connection.execute("PRAGMA quick_check").fetchone()
+        return str(row[0]) if row is not None else "no result"
 
     def close(self) -> None:
         self.connection.close()

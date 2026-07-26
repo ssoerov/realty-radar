@@ -113,6 +113,70 @@ class ConfigTests(unittest.TestCase):
                 )
             )
 
+    def test_validates_telegram_parser_templates(self) -> None:
+        config = self._example()
+        path = str(config.sources[0].options["path"])
+        invalid_options = [
+            {
+                "path": path,
+                "parser_patterns": {"unknown": r"(.+)"},
+            },
+            {
+                "path": path,
+                "parser_patterns": {"price": r"no capture group"},
+            },
+            {
+                "path": path,
+                "parser_patterns": {"price": r"("},
+            },
+            {
+                "path": path,
+                "parser_patterns": {"price": "x" * 501},
+            },
+            {
+                "path": path,
+                "parser_patterns": {"price": 123},
+            },
+            {
+                "path": path,
+                "parser_patterns": [],
+            },
+            {
+                "path": path,
+                "parser_multipliers": {"price": 0},
+            },
+            {
+                "path": path,
+                "parser_multipliers": {"title": 2},
+            },
+            {
+                "path": path,
+                "parser_multipliers": {"price": 1_000_000},
+            },
+            {
+                "path": path,
+                "parser_multipliers": [],
+            },
+        ]
+        for options in invalid_options:
+            source = SourceSettings(
+                id="custom",
+                kind="telegram_export",
+                options=options,
+            )
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                validate_config(replace(config, sources=(source,)))
+
+    def test_rejects_invalid_health_window(self) -> None:
+        config = self._example()
+        with self.assertRaisesRegex(ValueError, "health_max_age_seconds"):
+            validate_config(
+                replace(
+                    config,
+                    app=replace(config.app, health_max_age_seconds=0),
+                )
+            )
+
     def test_rejects_config_corner_cases(self) -> None:
         config = self._example()
         profile = config.profiles[0]

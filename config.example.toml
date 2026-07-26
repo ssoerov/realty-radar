@@ -3,6 +3,7 @@ database_path = "data/realty-radar.db"
 poll_interval_seconds = 300
 log_level = "INFO"
 digest_limit = 10
+health_max_age_seconds = 900
 
 [telegram]
 enabled = false
@@ -68,6 +69,9 @@ default_city = "Москва"
 # channel = "@example_realty"
 # chat_name = "Название канала в Telegram export"
 # default_city = "Москва"
+# Named group "value" is preferred; the first capture group is also accepted.
+# parser_patterns = { price = 'Бюджет:\s*(?P<value>\d+(?:[.,]\d+)?)', rooms = 'Формат\s+R(?P<value>\d+)', area = 'Метраж:\s*(?P<value>\d+(?:[.,]\d+)?)', address = '^\s*Локация:\s*(?P<value>.+)$' }
+# parser_multipliers = { price = 1000000 }
 
 # Live posts delivered by Telegram Bot API. The bot must be present in each
 # source channel; public channel history is not available through Bot API.
@@ -78,3 +82,4 @@ default_city = "Москва"
 # bot_token = "${TELEGRAM_SOURCE_BOT_TOKEN}"
 # channels = ["@example_realty"]
 # default_city = "Москва"
+# parser_patterns = { price = 'Цена\s*(?P<value>[\d ]+)\s*₽', rooms = '(?P<value>\d+)\s*комнаты?' }

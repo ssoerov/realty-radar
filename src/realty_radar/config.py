@@ -14,6 +14,12 @@ from realty_radar.models import (
     SearchFilters,
     SearchProfile,
 )
+from realty_radar.parser_rules import (
+    MAX_PARSER_PATTERN_LENGTH,
+    PARSER_FIELDS,
+    PARSER_FLOAT_FIELDS,
+    PARSER_INTEGER_FIELDS,
+)
 
 try:
     import tomllib as _tomllib  # type: ignore[import-not-found]
@@ -27,6 +33,7 @@ class AppSettings:
     poll_interval_seconds: int = 300
     log_level: str = "INFO"
     digest_limit: int = 10
+    health_max_age_seconds: int = 900
 
 
 @dataclass(frozen=True)
@@ -70,11 +77,18 @@ def load_config(path_value: str) -> Config:
     database_path = Path(str(app_raw.get("database_path", "data/realty-radar.db")))
     if not database_path.is_absolute():
         database_path = (base_dir / database_path).resolve()
+    poll_interval_seconds = max(10, int(app_raw.get("poll_interval_seconds", 300)))
     app = AppSettings(
         database_path=database_path,
-        poll_interval_seconds=max(10, int(app_raw.get("poll_interval_seconds", 300))),
+        poll_interval_seconds=poll_interval_seconds,
         log_level=str(app_raw.get("log_level", "INFO")).upper(),
         digest_limit=max(1, min(50, int(app_raw.get("digest_limit", 10)))),
+        health_max_age_seconds=int(
+            app_raw.get(
+                "health_max_age_seconds",
+                max(60, poll_interval_seconds * 3),
+            )
+        ),
     )
 
     telegram_raw = dict(expanded.get("telegram") or {})
@@ -131,6 +145,8 @@ def load_config(path_value: str) -> Config:
 
 def validate_config(config: Config) -> None:
     errors = []
+    if config.app.health_max_age_seconds <= 0:
+        errors.append("app.health_max_age_seconds must be positive")
     enabled_profiles = [profile for profile in config.profiles if profile.enabled]
     enabled_sources = [source for source in config.sources if source.enabled]
     if not enabled_profiles:
@@ -215,6 +231,8 @@ def validate_config(config: Config) -> None:
             channels = options.get("channels")
             if not isinstance(channels, list) or not channels:
                 errors.append("{} channels must be a non-empty array".format(prefix))
+        if source.kind in ("telegram_export", "telegram_bot_updates"):
+            _validate_parser_options(errors, prefix, options)
     if config.telegram.enabled:
         if not config.telegram.bot_token:
             errors.append("telegram.bot_token is required when Telegram is enabled")
@@ -248,6 +266,80 @@ def _is_safe_feed_url(value: str) -> bool:
         "127.0.0.1",
         "::1",
     )
+
+
+def _validate_parser_options(
+    errors: list,
+    prefix: str,
+    options: Mapping[str, Any],
+) -> None:
+    patterns = options.get("parser_patterns", {})
+    multipliers = options.get("parser_multipliers", {})
+    if not isinstance(patterns, dict):
+        errors.append("{} parser_patterns must be an inline table".format(prefix))
+        patterns = {}
+    if not isinstance(multipliers, dict):
+        errors.append("{} parser_multipliers must be an inline table".format(prefix))
+        multipliers = {}
+    for parser_field, pattern_value in patterns.items():
+        if not isinstance(pattern_value, str):
+            errors.append(
+                "{} parser pattern '{}' must be a string".format(prefix, parser_field)
+            )
+            continue
+        pattern = str(pattern_value)
+        if parser_field not in PARSER_FIELDS:
+            errors.append(
+                "{} parser field '{}' is unsupported".format(prefix, parser_field)
+            )
+            continue
+        if len(pattern) > MAX_PARSER_PATTERN_LENGTH:
+            errors.append(
+                "{} parser pattern '{}' exceeds {} characters".format(
+                    prefix, parser_field, MAX_PARSER_PATTERN_LENGTH
+                )
+            )
+            continue
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+        except re.error as exc:
+            errors.append(
+                "{} parser pattern '{}' is invalid: {}".format(
+                    prefix, parser_field, exc
+                )
+            )
+            continue
+        if compiled.groups < 1:
+            errors.append(
+                "{} parser pattern '{}' must contain a capture group".format(
+                    prefix, parser_field
+                )
+            )
+    numeric_fields = PARSER_INTEGER_FIELDS | PARSER_FLOAT_FIELDS
+    for parser_field, value in multipliers.items():
+        if parser_field not in numeric_fields:
+            errors.append(
+                "{} parser multiplier field '{}' is unsupported".format(
+                    prefix, parser_field
+                )
+            )
+            continue
+        if parser_field not in patterns:
+            errors.append(
+                "{} parser multiplier '{}' requires a matching parser pattern".format(
+                    prefix, parser_field
+                )
+            )
+        try:
+            multiplier = float(value)
+        except (TypeError, ValueError):
+            multiplier = math.nan
+        if not math.isfinite(multiplier) or multiplier <= 0:
+            errors.append(
+                "{} parser multiplier '{}' must be finite and positive".format(
+                    prefix, parser_field
+                )
+            )
 
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")

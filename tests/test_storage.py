@@ -70,6 +70,29 @@ class StorageTests(unittest.TestCase):
         self.storage.set_cursor("source", None)
         self.assertEqual("42", self.storage.get_cursor("source"))
 
+    def test_run_history_and_operational_metrics(self) -> None:
+        self.storage.save_listing(make_listing())
+        self.storage.record_run(
+            started_at="2026-07-26T09:00:00+00:00",
+            finished_at="2026-07-26T09:00:01+00:00",
+            status="success",
+            stats={"fetched": 1},
+        )
+        latest = self.storage.latest_run()
+        metrics = self.storage.operational_metrics(["profile"])
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual("success", latest.status)
+        self.assertEqual(1, latest.stats["fetched"])
+        self.assertEqual(1, metrics["entities"])
+        self.assertEqual(1, metrics["run_history"])
+        self.assertEqual(1, metrics["pending_notifications"])
+        self.assertEqual("ok", self.storage.quick_check())
+
+    def test_rejects_unknown_run_status(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            self.storage.record_run("start", "finish", "unknown", {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,8 @@ Source.fetch(cursor)
        │
        ├─ сортировка и digest_limit
        ├─ Notifier.send_digest
-       └─ успешная доставка -> acknowledge events по entity
+       ├─ успешная доставка -> acknowledge events по entity
+       └─ run_history: success / degraded / failed
 ```
 
 Cursor сохраняется только после успешной обработки всего batch. События
@@ -55,10 +56,12 @@ SQLite содержит:
 - `offers` — объявления/алиасы конкретных источников;
 - `source_state` — cursor каждого адаптера;
 - `events` — durable outbox новых объектов, обновлений и снижения цены;
-- `notifications` — доставленные события по профилям.
+- `notifications` — доставленные события по профилям;
+- `run_history` — время, статус, счётчики и ошибка каждого цикла.
 
 Представителем entity выбирается активный offer с минимальной ненулевой ценой.
 Цена не входит в fingerprint, поэтому её изменение не создаёт новый объект.
+Команды `status` и `healthcheck` читают эти данные без сетевых запросов.
 
 ## Масштабирование
 

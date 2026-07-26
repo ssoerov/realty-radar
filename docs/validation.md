@@ -6,7 +6,7 @@
 
 | Проверка | Результат |
 |---|---:|
-| Unit + integration tests | 65/65 |
+| Unit + integration tests | 76/76 |
 | Случайно повреждённые записи | 500/500 без падений |
 | Branch-aware coverage | 92% |
 | Ruff | 0 ошибок |
@@ -40,6 +40,11 @@ GitHub Actions повторяет тесты на Python 3.9 и 3.12, quality ch
 - cursor Telegram export предотвращает повтор истории;
 - полный Telegram export с несколькими чатами требует явный `chat_name`;
 - Telegram Bot updates фильтруются по allowlist каналов;
+- source-specific Telegram templates изолированы между каналами, поддерживают
+  множители, именованные группы и безопасный fallback общего parser;
+- история циклов различает `success`, `degraded` и `failed`;
+- `status --json`, `doctor` и `healthcheck` проверены на чистой и рабочей базе;
+- `healthcheck` отклоняет базу без завершённого цикла;
 - аренда распознаётся и исключается из purchase-only MVP;
 - HTML/Unicode экранируются, небезопасные URL не превращаются в ссылки;
 - длинный digest делится на сообщения короче Telegram limit;

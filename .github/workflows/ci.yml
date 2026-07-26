@@ -47,7 +47,9 @@ jobs:
           PYTHONPATH=src coverage run --branch --source=src/realty_radar -m unittest discover -s tests
           coverage report --fail-under=85
       - name: Installed CLI
-        run: realty-radar validate-config --config config.example.toml
+        run: |
+          realty-radar validate-config --config config.example.toml
+          realty-radar doctor --config config.example.toml
 
   docker:
     runs-on: ubuntu-latest
@@ -58,5 +60,5 @@ jobs:
       - name: Container CLI smoke test
         run: >-
           docker run --rm realty-radar:test
-          python -m realty_radar validate-config
+          python -m realty_radar doctor
           --config /app/config.example.toml

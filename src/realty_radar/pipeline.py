@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Dict, Sequence, Tuple
 
 from realty_radar.filters import apply_filters
@@ -26,6 +27,7 @@ class PipelineStats:
     matched: int
     notified: int
     source_errors: int
+    notification_errors: int
     filtered_reasons: Dict[str, int]
 
 
@@ -45,6 +47,31 @@ class Pipeline:
         self.digest_limit = digest_limit
 
     def run_once(self) -> PipelineStats:
+        started_at = datetime.now(timezone.utc).isoformat()
+        try:
+            stats = self._run_once_impl()
+        except Exception as exc:
+            self.storage.record_run(
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                status="failed",
+                stats={},
+                error="{}: {}".format(type(exc).__name__, exc),
+            )
+            raise
+        self.storage.record_run(
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            status=(
+                "degraded"
+                if stats.source_errors or stats.notification_errors
+                else "success"
+            ),
+            stats=asdict(stats),
+        )
+        return stats
+
+    def _run_once_impl(self) -> PipelineStats:
         counters: Counter = Counter()
         filtered: Counter = Counter()
 
@@ -106,6 +133,7 @@ class Pipeline:
                 delivered = False
                 LOGGER.exception("Notifier raised for profile '%s'", profile.id)
             if not delivered:
+                counters["notification_errors"] += 1
                 LOGGER.error("Notifier failed for profile '%s'", profile.id)
                 continue
             for _, item in ranked:
@@ -122,6 +150,7 @@ class Pipeline:
             matched=counters["matched"],
             notified=counters["notified"],
             source_errors=counters["source_errors"],
+            notification_errors=counters["notification_errors"],
             filtered_reasons=dict(filtered),
         )
 
