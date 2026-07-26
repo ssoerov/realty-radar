@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
 
-from realty_radar.models import Listing
+from realty_radar.database import DatabaseConnection
+from realty_radar.models import (
+    Listing,
+    SearchProfile,
+)
+from realty_radar.profiles import profile_from_json, profile_to_json
 
 
 @dataclass(frozen=True)
@@ -42,21 +46,69 @@ class RunRecord:
     error: str
 
 
+@dataclass(frozen=True)
+class FeedbackRecord:
+    profile_id: str
+    entity_id: int
+    action: str
+    listing: Listing
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class RankingModelRecord:
+    profile_id: str
+    sample_count: int
+    weights: Mapping[str, float]
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    kind: str
+    payload: Mapping[str, Any]
+    attempts: int
+
+
+@dataclass(frozen=True)
+class DashboardListing:
+    entity_id: int
+    listing: Listing
+    feedback_action: str
+    updated_at: str
+
+
 class Storage:
-    def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(str(path))
-        self.connection.row_factory = sqlite3.Row
+    def __init__(
+        self,
+        path: Optional[Path] = None,
+        database_url: str = "",
+    ):
+        self.connection = DatabaseConnection(path, database_url)
         self._initialize()
 
     def _initialize(self) -> None:
-        self.connection.executescript(
-            """
+        if self.connection.dialect == "sqlite":
+            prefix = """
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS entities (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+            """
+            entity_id = "INTEGER"
+            auto_id = "INTEGER PRIMARY KEY AUTOINCREMENT"
+        else:
+            prefix = """
+            CREATE TABLE IF NOT EXISTS entities (
+                id BIGSERIAL PRIMARY KEY,
+            """
+            entity_id = "BIGINT"
+            auto_id = "BIGSERIAL PRIMARY KEY"
+        self.connection.executescript(
+            prefix
+            + """
                 fingerprint TEXT NOT NULL UNIQUE,
                 representative_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
@@ -64,8 +116,8 @@ class Storage:
             );
 
             CREATE TABLE IF NOT EXISTS offers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entity_id INTEGER NOT NULL REFERENCES entities(id),
+                id {auto_id},
+                entity_id {entity_id} NOT NULL REFERENCES entities(id),
                 source TEXT NOT NULL,
                 external_id TEXT NOT NULL,
                 url TEXT NOT NULL,
@@ -87,7 +139,7 @@ class Storage:
 
             CREATE TABLE IF NOT EXISTS events (
                 event_key TEXT PRIMARY KEY,
-                entity_id INTEGER NOT NULL REFERENCES entities(id),
+                entity_id {entity_id} NOT NULL REFERENCES entities(id),
                 event_kind TEXT NOT NULL,
                 source TEXT NOT NULL,
                 external_id TEXT NOT NULL,
@@ -102,13 +154,13 @@ class Storage:
             CREATE TABLE IF NOT EXISTS notifications (
                 event_key TEXT NOT NULL,
                 profile_id TEXT NOT NULL,
-                entity_id INTEGER NOT NULL REFERENCES entities(id),
+                entity_id {entity_id} NOT NULL REFERENCES entities(id),
                 sent_at TEXT NOT NULL,
                 PRIMARY KEY(event_key, profile_id)
             );
 
             CREATE TABLE IF NOT EXISTS run_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {auto_id},
                 started_at TEXT NOT NULL,
                 finished_at TEXT NOT NULL,
                 status TEXT NOT NULL,
@@ -118,7 +170,61 @@ class Storage:
 
             CREATE INDEX IF NOT EXISTS idx_run_history_finished
                 ON run_history(finished_at DESC);
-            """
+
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                address_key TEXT PRIMARY KEY,
+                result_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS profile_overrides (
+                profile_id TEXT PRIMARY KEY,
+                profile_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS feedback (
+                profile_id TEXT NOT NULL,
+                entity_id {entity_id} NOT NULL REFERENCES entities(id),
+                action TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(profile_id, entity_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_feedback_profile
+                ON feedback(profile_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ranking_models (
+                profile_id TEXT PRIMARY KEY,
+                sample_count INTEGER NOT NULL,
+                weights_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id {auto_id},
+                kind TEXT NOT NULL,
+                dedupe_key TEXT,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                available_at TEXT NOT NULL,
+                lease_until TEXT,
+                worker_id TEXT,
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_jobs_available
+                ON jobs(status, available_at, id);
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active_dedupe
+                ON jobs(kind, dedupe_key)
+                WHERE dedupe_key IS NOT NULL
+                  AND status IN ('queued', 'leased');
+            """.format(auto_id=auto_id, entity_id=entity_id)
         )
         self.connection.commit()
 
@@ -203,12 +309,14 @@ class Storage:
                     INSERT INTO entities(
                         fingerprint, representative_json, created_at, updated_at
                     ) VALUES (?, ?, ?, ?)
+                    RETURNING id
                     """,
                     (listing.fingerprint(), listing.to_json(), now, now),
                 )
-                if cursor.lastrowid is None:
-                    raise RuntimeError("SQLite did not return an entity id")
-                entity_id = int(cursor.lastrowid)
+                inserted = cursor.fetchone()
+                if inserted is None:
+                    raise RuntimeError("Database did not return an entity id")
+                entity_id = int(inserted["id"])
                 event_kind = "new"
                 previous_price = None
 
@@ -251,10 +359,11 @@ class Storage:
             )
             self.connection.execute(
                 """
-                INSERT OR IGNORE INTO events(
+                INSERT INTO events(
                     event_key, entity_id, event_kind, source, external_id,
                     listing_json, old_price, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_key) DO NOTHING
                 """,
                 (
                     event_key,
@@ -402,9 +511,10 @@ class Storage:
         with self.connection:
             self.connection.execute(
                 """
-                INSERT OR IGNORE INTO notifications(
+                INSERT INTO notifications(
                     event_key, profile_id, entity_id, sent_at
                 ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(event_key, profile_id) DO NOTHING
                 """,
                 (event_key, profile_id, entity_id, _now_text()),
             )
@@ -414,12 +524,13 @@ class Storage:
         with self.connection:
             self.connection.execute(
                 """
-                INSERT OR IGNORE INTO notifications(
+                INSERT INTO notifications(
                     event_key, profile_id, entity_id, sent_at
                 )
                 SELECT event_key, ?, entity_id, ?
                 FROM events
                 WHERE entity_id = ?
+                ON CONFLICT(event_key, profile_id) DO NOTHING
                 """,
                 (profile_id, now, entity_id),
             )
@@ -483,6 +594,14 @@ class Storage:
             SELECT 'notifications', COUNT(*) FROM notifications
             UNION ALL
             SELECT 'run_history', COUNT(*) FROM run_history
+            UNION ALL
+            SELECT 'feedback', COUNT(*) FROM feedback
+            UNION ALL
+            SELECT 'queued_jobs', COUNT(*) FROM jobs WHERE status = 'queued'
+            UNION ALL
+            SELECT 'leased_jobs', COUNT(*) FROM jobs WHERE status = 'leased'
+            UNION ALL
+            SELECT 'failed_jobs', COUNT(*) FROM jobs WHERE status = 'failed'
             """
         ).fetchall()
         metrics = {str(row["name"]): int(row["count"]) for row in rows}
@@ -508,7 +627,358 @@ class Storage:
         ).fetchone()
         return int(row["count"])
 
+    def get_geocode_cache(self, address_key: str) -> Optional[Mapping[str, Any]]:
+        row = self.connection.execute(
+            "SELECT result_json FROM geocode_cache WHERE address_key = ?",
+            (address_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        value = json.loads(str(row["result_json"]))
+        return value if isinstance(value, dict) else None
+
+    def set_geocode_cache(self, address_key: str, result: Mapping[str, Any]) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO geocode_cache(address_key, result_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(address_key) DO UPDATE SET
+                    result_json = excluded.result_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    address_key,
+                    json.dumps(dict(result), ensure_ascii=False, sort_keys=True),
+                    _now_text(),
+                ),
+            )
+
+    def save_profile(self, profile: SearchProfile) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO profile_overrides(profile_id, profile_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(profile_id) DO UPDATE SET
+                    profile_json = excluded.profile_json,
+                    updated_at = excluded.updated_at
+                """,
+                (profile.id, profile_to_json(profile), _now_text()),
+            )
+
+    def delete_profile_override(self, profile_id: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "DELETE FROM profile_overrides WHERE profile_id = ?",
+                (profile_id,),
+            )
+
+    def effective_profiles(
+        self, configured: Sequence[SearchProfile]
+    ) -> Sequence[SearchProfile]:
+        rows = self.connection.execute(
+            "SELECT profile_json FROM profile_overrides ORDER BY profile_id"
+        ).fetchall()
+        overrides = {
+            profile.id: profile
+            for profile in (profile_from_json(str(row["profile_json"])) for row in rows)
+        }
+        result = []
+        configured_ids = set()
+        for profile in configured:
+            configured_ids.add(profile.id)
+            result.append(overrides.get(profile.id, profile))
+        result.extend(
+            profile
+            for profile_id, profile in overrides.items()
+            if profile_id not in configured_ids
+        )
+        return tuple(result)
+
+    def record_feedback(
+        self,
+        profile_id: str,
+        entity_id: int,
+        action: str,
+    ) -> None:
+        if action not in ("like", "dislike", "hide", "seen"):
+            raise ValueError("Unsupported feedback action '{}'".format(action))
+        entity = self.connection.execute(
+            "SELECT 1 FROM entities WHERE id = ?", (entity_id,)
+        ).fetchone()
+        if entity is None:
+            raise ValueError("Unknown entity {}".format(entity_id))
+        now = _now_text()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO feedback(
+                    profile_id, entity_id, action, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(profile_id, entity_id) DO UPDATE SET
+                    action = excluded.action,
+                    updated_at = excluded.updated_at
+                """,
+                (profile_id, entity_id, action, now, now),
+            )
+
+    def feedback_records(self, profile_id: str) -> Sequence[FeedbackRecord]:
+        rows = self.connection.execute(
+            """
+            SELECT
+                f.profile_id,
+                f.entity_id,
+                f.action,
+                f.updated_at,
+                e.representative_json
+            FROM feedback f
+            JOIN entities e ON e.id = f.entity_id
+            WHERE f.profile_id = ?
+            ORDER BY f.updated_at ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        return tuple(
+            FeedbackRecord(
+                profile_id=str(row["profile_id"]),
+                entity_id=int(row["entity_id"]),
+                action=str(row["action"]),
+                listing=Listing.from_json(str(row["representative_json"])),
+                updated_at=str(row["updated_at"]),
+            )
+            for row in rows
+        )
+
+    def recent_listings(
+        self,
+        profile_id: str,
+        limit: int = 50,
+    ) -> Sequence[DashboardListing]:
+        rows = self.connection.execute(
+            """
+            SELECT
+                e.id,
+                e.representative_json,
+                e.updated_at,
+                COALESCE(f.action, '') AS feedback_action
+            FROM entities e
+            LEFT JOIN feedback f
+                ON f.entity_id = e.id AND f.profile_id = ?
+            ORDER BY e.updated_at DESC
+            LIMIT ?
+            """,
+            (profile_id, max(1, min(200, limit))),
+        ).fetchall()
+        return tuple(
+            DashboardListing(
+                entity_id=int(row["id"]),
+                listing=Listing.from_json(str(row["representative_json"])),
+                feedback_action=str(row["feedback_action"]),
+                updated_at=str(row["updated_at"]),
+            )
+            for row in rows
+        )
+
+    def save_ranking_model(
+        self,
+        profile_id: str,
+        sample_count: int,
+        weights: Mapping[str, float],
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO ranking_models(
+                    profile_id, sample_count, weights_json, updated_at
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(profile_id) DO UPDATE SET
+                    sample_count = excluded.sample_count,
+                    weights_json = excluded.weights_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    profile_id,
+                    sample_count,
+                    json.dumps(dict(weights), sort_keys=True),
+                    _now_text(),
+                ),
+            )
+
+    def get_ranking_model(self, profile_id: str) -> Optional[RankingModelRecord]:
+        row = self.connection.execute(
+            """
+            SELECT profile_id, sample_count, weights_json, updated_at
+            FROM ranking_models
+            WHERE profile_id = ?
+            """,
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        raw_weights = json.loads(str(row["weights_json"]))
+        return RankingModelRecord(
+            profile_id=str(row["profile_id"]),
+            sample_count=int(row["sample_count"]),
+            weights={
+                str(key): float(value)
+                for key, value in (
+                    raw_weights.items() if isinstance(raw_weights, dict) else ()
+                )
+            },
+            updated_at=str(row["updated_at"]),
+        )
+
+    def enqueue_job(
+        self,
+        kind: str,
+        payload: Mapping[str, Any],
+        available_at: Optional[str] = None,
+        dedupe_key: str = "",
+    ) -> Optional[int]:
+        now = _now_text()
+        cursor = self.connection.execute(
+            """
+            INSERT INTO jobs(
+                kind, dedupe_key, payload_json, status, attempts, available_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            """,
+            (
+                kind,
+                dedupe_key or None,
+                json.dumps(dict(payload), ensure_ascii=False, sort_keys=True),
+                available_at or now,
+                now,
+                now,
+            ),
+        )
+        row = cursor.fetchone()
+        self.connection.commit()
+        if row is None:
+            return None
+        return int(row["id"])
+
+    def claim_job(
+        self,
+        worker_id: str,
+        lease_seconds: int = 60,
+    ) -> Optional[Job]:
+        now = _now_text()
+        lease_until = (
+            datetime.now(timezone.utc) + timedelta(seconds=max(1, lease_seconds))
+        ).isoformat()
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE jobs
+                SET status = 'queued', worker_id = NULL, lease_until = NULL,
+                    updated_at = ?
+                WHERE status = 'leased' AND lease_until <= ?
+                """,
+                (now, now),
+            )
+            if self.connection.dialect == "postgresql":
+                row = self.connection.execute(
+                    """
+                    SELECT id, kind, payload_json, attempts
+                    FROM jobs
+                    WHERE status = 'queued' AND available_at <= ?
+                    ORDER BY available_at ASC, id ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    (now,),
+                ).fetchone()
+            else:
+                row = self.connection.execute(
+                    """
+                    SELECT id, kind, payload_json, attempts
+                    FROM jobs
+                    WHERE status = 'queued' AND available_at <= ?
+                    ORDER BY available_at ASC, id ASC
+                    LIMIT 1
+                    """,
+                    (now,),
+                ).fetchone()
+            if row is None:
+                return None
+            updated = self.connection.execute(
+                """
+                UPDATE jobs
+                SET status = 'leased', attempts = attempts + 1,
+                    worker_id = ?, lease_until = ?, updated_at = ?
+                WHERE id = ? AND status = 'queued'
+                """,
+                (worker_id, lease_until, now, row["id"]),
+            )
+            if updated.rowcount != 1:
+                return None
+            payload = json.loads(str(row["payload_json"]))
+            return Job(
+                id=int(row["id"]),
+                kind=str(row["kind"]),
+                payload=payload if isinstance(payload, dict) else {},
+                attempts=int(row["attempts"]) + 1,
+            )
+
+    def complete_job(self, job_id: int, worker_id: str) -> None:
+        with self.connection:
+            updated = self.connection.execute(
+                """
+                UPDATE jobs
+                SET status = 'completed', lease_until = NULL, updated_at = ?
+                WHERE id = ? AND status = 'leased' AND worker_id = ?
+                """,
+                (_now_text(), job_id, worker_id),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Job lease is not owned by '{}'".format(worker_id))
+
+    def fail_job(
+        self,
+        job_id: int,
+        worker_id: str,
+        error: str,
+        max_attempts: int = 5,
+    ) -> None:
+        row = self.connection.execute(
+            "SELECT attempts FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Unknown job {}".format(job_id))
+        attempts = int(row["attempts"])
+        terminal = attempts >= max(1, max_attempts)
+        delay = min(3600, 2 ** min(attempts, 10))
+        available_at = (
+            datetime.now(timezone.utc) + timedelta(seconds=delay)
+        ).isoformat()
+        with self.connection:
+            updated = self.connection.execute(
+                """
+                UPDATE jobs
+                SET status = ?, available_at = ?, lease_until = NULL,
+                    worker_id = NULL, error = ?, updated_at = ?
+                WHERE id = ? AND status = 'leased' AND worker_id = ?
+                """,
+                (
+                    "failed" if terminal else "queued",
+                    available_at,
+                    error[:2000],
+                    _now_text(),
+                    job_id,
+                    worker_id,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Job lease is not owned by '{}'".format(worker_id))
+
     def quick_check(self) -> str:
+        if self.connection.dialect == "postgresql":
+            row = self.connection.execute("SELECT 1 AS result").fetchone()
+            return "ok" if row and int(row["result"]) == 1 else "no result"
         row = self.connection.execute("PRAGMA quick_check").fetchone()
         return str(row[0]) if row is not None else "no result"
 

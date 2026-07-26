@@ -15,6 +15,7 @@ from realty_radar.sources.telegram import (
     TelegramBotUpdatesSource,
     TelegramExportSource,
 )
+from realty_radar.sources.yrl import YrlFeedSource
 
 
 class SourceTests(unittest.TestCase):
@@ -77,6 +78,45 @@ class SourceTests(unittest.TestCase):
             path.write_text(raw, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "DTD"):
                 RssSource("rss", path=str(path)).fetch()
+
+    def test_yrl_partner_feed_is_normalized(self) -> None:
+        raw = """<?xml version="1.0" encoding="UTF-8"?>
+        <realty-feed xmlns="http://webmaster.yandex.ru/schemas/feed/realty/2010-06">
+          <offer internal-id="Y-42">
+            <type>продажа</type><category>квартира</category>
+            <url>https://partner.example/Y-42</url>
+            <creation-date>2026-07-26T08:00:00+03:00</creation-date>
+            <location><locality-name>Москва</locality-name>
+              <sub-locality-name>Раменки</sub-locality-name>
+              <address>Мичуринский проспект, 21</address>
+              <latitude>55.7</latitude><longitude>37.5</longitude>
+              <metro><name>Раменки</name><time-on-foot>8</time-on-foot></metro>
+            </location>
+            <price><value>21900000</value><currency>RUR</currency></price>
+            <rooms>2</rooms><area><value>58.4</value><unit>кв. м</unit></area>
+            <floor>8</floor><floors-total>17</floors-total><built-year>2012</built-year>
+            <sales-agent><category>агентство</category></sales-agent>
+          </offer>
+        </realty-feed>"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "feed.xml"
+            path.write_text(raw, encoding="utf-8")
+            listing = YrlFeedSource("yrl", path=str(path)).fetch().listings[0]
+        self.assertEqual("Y-42", listing.external_id)
+        self.assertEqual(21_900_000, listing.price)
+        self.assertEqual(58.4, listing.area)
+        self.assertEqual(8, listing.transit_minutes)
+        self.assertEqual("Раменки", listing.attributes["metro_name"])
+        self.assertEqual("agent", listing.seller_type.value)
+
+    def test_yrl_rejects_entity_declarations(self) -> None:
+        raw = """<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+        <realty-feed><offer internal-id="1">&xxe;</offer></realty-feed>"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "unsafe.xml"
+            path.write_text(raw, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "DTD"):
+                YrlFeedSource("yrl", path=str(path)).fetch()
 
     def test_telegram_export_cursor_avoids_history_replay(self) -> None:
         payload = {
@@ -196,6 +236,7 @@ class SourceTests(unittest.TestCase):
             root = Path(temp_dir)
             (root / "feed.json").write_text("[]", encoding="utf-8")
             (root / "feed.xml").write_text("<rss><channel/></rss>", encoding="utf-8")
+            (root / "feed-yrl.xml").write_text("<realty-feed/>", encoding="utf-8")
             (root / "result.json").write_text('{"messages": []}', encoding="utf-8")
             sources = [
                 SourceSettings(
@@ -209,6 +250,11 @@ class SourceTests(unittest.TestCase):
                     options={"path": str(root / "feed.xml")},
                 ),
                 SourceSettings(
+                    id="yrl",
+                    kind="yrl_feed",
+                    options={"path": str(root / "feed-yrl.xml")},
+                ),
+                SourceSettings(
                     id="export",
                     kind="telegram_export",
                     options={"path": str(root / "result.json")},
@@ -220,7 +266,7 @@ class SourceTests(unittest.TestCase):
                 ),
             ]
             built = [build_source(source) for source in sources]
-        self.assertEqual(4, len(built))
+        self.assertEqual(5, len(built))
 
     def test_local_feed_size_is_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

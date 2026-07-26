@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from realty_radar.cli import _build_pipeline, _run_healthcheck, main
+from realty_radar.cli import _build_pipeline, _run_healthcheck, _run_web, main
 from realty_radar.config import TelegramSettings, load_config
 from realty_radar.notifiers.telegram import TelegramNotifier
 from realty_radar.storage import Storage
@@ -22,6 +22,21 @@ class CliTests(unittest.TestCase):
         with redirect_stdout(output):
             main(["validate-config", "--config", str(root / "config.example.toml")])
         self.assertIn("Configuration is valid", output.getvalue())
+
+    def test_source_access_registry_has_machine_readable_official_channels(
+        self,
+    ) -> None:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            main(["source-access", "--json"])
+        payload = json.loads(output.getvalue())
+        self.assertEqual(
+            {"telegram", "cian", "avito", "domclick", "yandex_realty"},
+            {item["id"] for item in payload},
+        )
+        self.assertTrue(
+            all(item["official_url"].startswith("https://") for item in payload)
+        )
 
     def test_invalid_config_exits_with_user_friendly_error(self) -> None:
         error = io.StringIO()
@@ -109,12 +124,23 @@ class CliTests(unittest.TestCase):
             status_human = io.StringIO()
             with redirect_stdout(status_human):
                 main(["status", "--config", str(root / "config.toml")])
+            worker_output = io.StringIO()
+            with redirect_stdout(worker_output):
+                main(
+                    [
+                        "worker",
+                        "--config",
+                        str(root / "config.toml"),
+                        "--once",
+                    ]
+                )
         self.assertEqual(1, output.getvalue().count("Новых подходящих вариантов"))
         self.assertEqual("success", status["latest_run"]["status"])
         self.assertEqual(2, status["metrics"]["run_history"])
         self.assertIn("healthy", health_output.getvalue())
         self.assertIn("Doctor OK", doctor_output.getvalue())
         self.assertIn("Latest run: success", status_human.getvalue())
+        self.assertIn("queue empty", worker_output.getvalue())
 
     def test_healthcheck_rejects_failed_stale_and_invalid_runs(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -183,6 +209,15 @@ class CliTests(unittest.TestCase):
             pipeline = _build_pipeline(config, storage)
             storage.close()
         self.assertIsInstance(pipeline.notifier, TelegramNotifier)
+
+    def test_web_external_override_requires_token(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        config = load_config(str(root / "config.example.toml"))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage = Storage(Path(temp_dir) / "state.db")
+            with self.assertRaisesRegex(SystemExit, "admin token"):
+                _run_web(config, storage, host="0.0.0.0")
+            storage.close()
 
 
 if __name__ == "__main__":

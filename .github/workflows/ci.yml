@@ -62,3 +62,31 @@ jobs:
           docker run --rm realty-radar:test
           python -m realty_radar doctor
           --config /app/config.example.toml
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: realty_radar
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d realty_radar"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PostgreSQL extra
+        run: python -m pip install ".[postgres]"
+      - name: PostgreSQL integration contract
+        env:
+          REALTY_RADAR_TEST_POSTGRES: postgresql://postgres:postgres@localhost:5432/realty_radar
+        run: python -m unittest tests.test_postgres -v

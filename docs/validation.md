@@ -6,21 +6,21 @@
 
 | Проверка | Результат |
 |---|---:|
-| Unit + integration tests | 76/76 |
+| Unit + integration tests | 99/99 локальных + 1 PostgreSQL CI contract |
 | Случайно повреждённые записи | 500/500 без падений |
-| Branch-aware coverage | 92% |
+| Branch-aware coverage | 89% |
 | Ruff | 0 ошибок |
-| mypy | 0 ошибок в 21 source-модуле |
+| mypy | 0 ошибок в 30 source-модулях |
 | Bandit | 0 security findings |
 | Python byte-compilation | успешно |
-| Wheel build + clean reinstall | успешно |
+| Wheel build | `realty_radar-0.3.0-py3-none-any.whl` |
 | `pip check` | broken requirements не найдены |
 | Installed CLI | успешно |
 | Workflow и Compose YAML | синтаксис корректен |
 | Secret pattern scan | секреты не найдены |
 
 GitHub Actions повторяет тесты на Python 3.9 и 3.12, quality checks, coverage с
-порогом 85% и отдельную сборку/проверку Docker image.
+порогом 85%, сборку/проверку Docker image и реальный PostgreSQL 16 contract.
 
 ## Проверенные пользовательские сценарии
 
@@ -42,6 +42,27 @@ GitHub Actions повторяет тесты на Python 3.9 и 3.12, quality ch
 - Telegram Bot updates фильтруются по allowlist каналов;
 - source-specific Telegram templates изолированы между каналами, поддерживают
   множители, именованные группы и безопасный fallback общего parser;
+- YRL partner feed нормализует адрес, цену, площадь, продавца, координаты и
+  метро; DTD/XML entities отклоняются;
+- DaData-ответ обогащает координаты, район, ближайшее метро и расстояние,
+  вычисляет минуты пешком и повторно использует адресный кэш;
+- пустые/некорректные координаты, malformed `qc_geo` и повреждённый кэш не
+  обрушивают ingestion;
+- sync geocoding выполняется до фильтра по метро, async mode дедуплицирует
+  активную задачу, worker обрабатывает её с lease;
+- web dashboard показывает только прошедшие фильтры карточки в ranking-порядке;
+- web feedback сохраняется, выделяется после redirect и создаёт background job;
+- редактор профиля сохраняет override, отклоняет конфликт ID и не позволяет
+  выключить последний профиль;
+- web POST проверяет CSRF и Origin, внешний bind требует bearer token, HTML и
+  URL экранируются, формы ограничены 64 KiB;
+- reranker не обучается до минимального количества двух классов, затем
+  детерминированно смешивает прогноз с базовым score в заданном лимите;
+- queue не отдаёт одну задачу двум workers, возвращает просроченный lease,
+  повторяет ошибку с backoff и отклоняет завершение чужого lease;
+- completed dedupe key можно использовать повторно для следующей версии данных;
+- live HTTP E2E подтвердил две карточки со score `81.1` и `53.2`, feedback
+  `like`, очередь `1 → 0` после worker и JSON status;
 - история циклов различает `success`, `degraded` и `failed`;
 - `status --json`, `doctor` и `healthcheck` проверены на чистой и рабочей базе;
 - `healthcheck` отклоняет базу без завершённого цикла;
@@ -49,7 +70,7 @@ GitHub Actions повторяет тесты на Python 3.9 и 3.12, quality ch
 - HTML/Unicode экранируются, небезопасные URL не превращаются в ссылки;
 - длинный digest делится на сообщения короче Telegram limit;
 - JSON envelope, RSS, epoch/ISO dates и русские форматы цен нормализуются;
-- DTD/XML entities отклоняются до RSS parsing;
+- DTD/XML entities отклоняются до RSS/YRL parsing;
 - feeds ограничены 10 MiB, remote URL и redirects проверяются на HTTPS;
 - ошибочные числа, даты, enum и нестандартные поля не обрушивают pipeline;
 - конфигурации с конфликтующими диапазонами, отсутствующими файлами,
@@ -74,6 +95,11 @@ GitHub Actions повторяет тесты на Python 3.9 и 3.12, quality ch
   chat ID; HTTP transport и ответы Bot API проверены через controlled mocks.
 - Реальные API/feed Циан, Авито, Домклик и Яндекс Недвижимости не проверялись,
   потому что доступы ещё не предоставлены. HTML/антибот-обход не входит в MVP.
+- Локальный PostgreSQL server отсутствует; DB-API path и SQL contract проверяет
+  обязательный GitHub Actions job с PostgreSQL 16.
+- In-app browser runtime не стартовал из-за отсутствующего `sandboxPolicy` в
+  tool metadata. Поэтому визуальный screenshot не получен; UI проверен тремя
+  HTTP integration tests и отдельным live HTTP E2E.
 - Docker engine отсутствовал в локальном окружении. Dockerfile и Compose
   прошли статическую проверку, а реальная сборка и container smoke test
   выполняются отдельным GitHub Actions job после публикации.

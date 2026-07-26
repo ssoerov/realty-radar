@@ -8,8 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from realty_radar.config import (
+    GeocodingSettings,
+    PersonalizationSettings,
+    QueueSettings,
     SourceSettings,
     TelegramSettings,
+    WebSettings,
     load_config,
     validate_config,
 )
@@ -176,6 +180,46 @@ class ConfigTests(unittest.TestCase):
                     app=replace(config.app, health_max_age_seconds=0),
                 )
             )
+
+    def test_rejects_invalid_operational_service_settings(self) -> None:
+        config = self._example()
+        cases = (
+            replace(
+                config,
+                app=replace(config.app, database_url="mysql://localhost/db"),
+            ),
+            replace(
+                config,
+                geocoding=GeocodingSettings(enabled=True),
+            ),
+            replace(
+                config,
+                geocoding=GeocodingSettings(walking_speed_kmh=0),
+            ),
+            replace(
+                config,
+                web=WebSettings(host="0.0.0.0", admin_token="short"),
+            ),
+            replace(
+                config,
+                web=WebSettings(port=70000),
+            ),
+            replace(
+                config,
+                personalization=PersonalizationSettings(min_samples=1),
+            ),
+            replace(
+                config,
+                personalization=PersonalizationSettings(max_blend=2),
+            ),
+            replace(
+                config,
+                queue=QueueSettings(lease_seconds=0),
+            ),
+        )
+        for invalid in cases:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_config(invalid)
 
     def test_rejects_config_corner_cases(self) -> None:
         config = self._example()

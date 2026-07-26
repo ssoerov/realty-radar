@@ -13,6 +13,8 @@ COPY src /app/src
 COPY config.example.toml /app/config.example.toml
 COPY data /app/data
 
+RUN python -m pip install --no-cache-dir "psycopg[binary]==3.2.13"
+
 RUN mkdir -p /app/state && chown -R app:app /app
 USER app
 
