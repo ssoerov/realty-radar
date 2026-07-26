@@ -59,6 +59,50 @@ class TextParserTests(unittest.TestCase):
         self.assertEqual("rent", parsed["deal_type"])
         self.assertEqual(0, parsed["rooms"])
 
+    def test_channel_specific_patterns_override_detected_fields(self) -> None:
+        parsed = parse_listing_text(
+            """
+            Лот дня
+            Бюджет >> 21 900 тыс
+            Формат R2
+            Метраж=58,4
+            Локация=Мичуринский проспект, 21
+            """,
+            external_id="custom",
+            default_city="Москва",
+            parser_patterns={
+                "price": r"Бюджет\s*>>\s*(?P<value>[\d ]+)",
+                "rooms": r"Формат\s+R(?P<value>\d+)",
+                "area": r"Метраж=(?P<value>\d+(?:,\d+)?)",
+                "address": r"^\s*Локация=(?P<value>.+)$",
+            },
+            parser_multipliers={"price": 1000},
+        )
+        self.assertEqual(21_900_000, parsed["price"])
+        self.assertEqual(2, parsed["rooms"])
+        self.assertEqual(58.4, parsed["area"])
+        self.assertEqual("Мичуринский проспект, 21", parsed["address"])
+
+    def test_missing_or_non_numeric_override_preserves_base_parser(self) -> None:
+        parsed = parse_listing_text(
+            "2-комн квартира, 20 млн ₽, 60 м²",
+            external_id="fallback",
+            parser_patterns={
+                "price": r"Спеццена:\s*(\w+)",
+                "rooms": r"2-комн\s+(квартира)",
+            },
+        )
+        self.assertEqual(20_000_000, parsed["price"])
+        self.assertEqual(2, parsed["rooms"])
+
+    def test_override_accepts_grouped_thousands(self) -> None:
+        parsed = parse_listing_text(
+            "Цена канала: 21.900.000",
+            external_id="grouped",
+            parser_patterns={"price": r"Цена канала:\s*([\d.]+)"},
+        )
+        self.assertEqual(21_900_000, parsed["price"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import List, Optional, Sequence
+from unittest.mock import patch
 
 from realty_radar.models import (
     RankingConfig,
@@ -41,6 +42,21 @@ class SequenceSource(ListingSource):
 class FailingSource(ListingSource):
     def fetch(self, cursor: Optional[str] = None) -> SourceBatch:
         raise OSError("source unavailable")
+
+
+class FakeGeocoding:
+    def __init__(self, failure: bool = False):
+        self.failure = failure
+
+    def enrich(self, listing):
+        if self.failure:
+            raise RuntimeError("geocoder unavailable")
+        from dataclasses import replace
+
+        return replace(listing, transit_minutes=6, latitude=55.7, longitude=37.5)
+
+    def enrich_cached(self, listing):
+        return None
 
 
 class CapturingNotifier(Notifier):
@@ -102,11 +118,16 @@ class PipelineTests(unittest.TestCase):
             )
             with self.assertLogs("realty_radar.pipeline", level="ERROR"):
                 failed = pipeline.run_once()
+            failed_run = storage.latest_run()
             retried = pipeline.run_once()
             storage.close()
         self.assertEqual(0, failed.notified)
         self.assertEqual(1, retried.notified)
         self.assertEqual(2, len(notifier.calls))
+        self.assertIsNotNone(failed_run)
+        assert failed_run is not None
+        self.assertEqual("degraded", failed_run.status)
+        self.assertEqual(1, failed.notification_errors)
 
     def test_notifier_exception_is_retried(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -180,10 +201,37 @@ class PipelineTests(unittest.TestCase):
             with self.assertLogs("realty_radar.pipeline", level="ERROR"):
                 stats = pipeline.run_once()
             failed_cursor = storage.get_cursor("bad")
+            latest = storage.latest_run()
             storage.close()
         self.assertEqual(1, stats.source_errors)
         self.assertEqual(1, stats.notified)
         self.assertIsNone(failed_cursor)
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual("degraded", latest.status)
+
+    def test_unexpected_cycle_failure_is_recorded_and_reraised(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage = Storage(Path(temp_dir) / "test.db")
+            pipeline = Pipeline(
+                storage,
+                [StaticSource("test")],
+                [self._profile()],
+                CapturingNotifier(),
+            )
+            with (
+                patch.object(
+                    storage, "pending_events", side_effect=RuntimeError("broken outbox")
+                ),
+                self.assertRaisesRegex(RuntimeError, "broken outbox"),
+            ):
+                pipeline.run_once()
+            latest = storage.latest_run()
+            storage.close()
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual("failed", latest.status)
+        self.assertIn("RuntimeError", latest.error)
 
     def test_profiles_receive_independent_notifications(self) -> None:
         first_profile = self._profile()
@@ -293,6 +341,62 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(1, second.notified)
         self.assertEqual(20_000_000, notifier.calls[-1][1][0].listing.price)
         self.assertEqual(0, third.notified)
+
+    def test_sync_geocoding_enriches_before_filtering(self) -> None:
+        listing = make_listing(transit_minutes=None, latitude=None, longitude=None)
+        source = SequenceSource("test", [[listing]])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage = Storage(Path(temp_dir) / "test.db")
+            notifier = CapturingNotifier()
+            pipeline = Pipeline(
+                storage,
+                [source],
+                [self._profile()],
+                notifier,
+                geocoding=FakeGeocoding(),
+            )
+            stats = pipeline.run_once()
+            storage.close()
+        self.assertEqual(1, stats.notified)
+        self.assertEqual(6, notifier.calls[0][1][0].listing.transit_minutes)
+
+    def test_async_geocoding_is_deduplicated_in_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage = Storage(Path(temp_dir) / "test.db")
+            pipeline = Pipeline(
+                storage,
+                [StaticSource("test")],
+                [self._profile()],
+                CapturingNotifier(),
+                geocoding=FakeGeocoding(),
+                async_geocoding=True,
+            )
+            first = pipeline.run_once()
+            second = pipeline.run_once()
+            metrics = storage.operational_metrics(["p1"])
+            storage.close()
+        self.assertEqual(1, first.jobs_enqueued)
+        self.assertEqual(0, second.jobs_enqueued)
+        self.assertEqual(1, metrics["queued_jobs"])
+
+    def test_geocoding_failure_degrades_but_does_not_drop_listing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage = Storage(Path(temp_dir) / "test.db")
+            pipeline = Pipeline(
+                storage,
+                [StaticSource("test")],
+                [self._profile()],
+                CapturingNotifier(),
+                geocoding=FakeGeocoding(failure=True),
+            )
+            with self.assertLogs("realty_radar.pipeline", level="ERROR"):
+                stats = pipeline.run_once()
+            latest = storage.latest_run()
+            storage.close()
+        self.assertEqual(1, stats.enrichment_errors)
+        self.assertEqual(1, stats.notified)
+        assert latest is not None
+        self.assertEqual("degraded", latest.status)
 
     def _profile(self) -> SearchProfile:
         return SearchProfile(

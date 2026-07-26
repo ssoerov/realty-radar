@@ -4,30 +4,40 @@
 источников, приводит их к единой схеме, отфильтровывает неподходящие варианты,
 устраняет дубли, рассчитывает объяснимый рейтинг и присылает подборку в Telegram.
 
-> Статус: рабочий MVP. В проекте намеренно нет обхода CAPTCHA, ротации прокси,
-> подмены browser fingerprint и других способов обхода антибот-защиты.
+> Статус: pilot-ready MVP 0.3. В проекте намеренно нет обхода CAPTCHA, ротации
+> прокси, подмены browser fingerprint и других способов обхода антибот-защиты.
 
 ## Что уже работает
 
 - единая модель для квартир, комнат, домов, таунхаусов и участков;
-- источники: canonical JSON, RSS, Telegram Desktop JSON export и live
-  `channel_post` через Telegram Bot API;
+- источники: canonical JSON, RSS, партнёрский YRL XML, Telegram Desktop JSON
+  export и live `channel_post` через Telegram Bot API;
 - независимые профили поиска с разными фильтрами и весами;
 - фильтры по цене, комнатам, площади, городу, району, году дома, этажу,
   времени до транспорта, типу продавца и ключевым словам;
 - консервативная дедупликация одного объекта между разными площадками;
 - отдельное событие при снижении цены и более дешёвом дубле с другой площадки;
 - durable outbox: неуспешная Telegram-доставка повторяется в следующем цикле;
+- конфигурируемые regex-шаблоны для форматов конкретных Telegram-каналов;
+- DaData-геокодирование с кэшем, ближайшим метро, расстоянием и оценкой пешего
+  времени;
+- web-панель для профилей и feedback `нравится / не подходит / скрыть / видел`;
+- детерминированный персональный reranker с безопасным cold start;
+- SQLite для одного процесса или PostgreSQL и durable job queue с
+  `FOR UPDATE SKIP LOCKED` для нескольких workers;
+- история запусков и команды диагностики `doctor`, `status`, `healthcheck`;
 - рейтинг 0–100 с объяснением сильных сторон;
-- Telegram HTML digest, SQLite, Docker и GitHub Actions;
-- никаких обязательных runtime-зависимостей вне стандартной библиотеки Python.
+- Telegram HTML digest, Docker и GitHub Actions;
+- для SQLite-режима нет обязательных runtime-зависимостей вне стандартной
+  библиотеки Python.
 
 ```text
-официальный API / feed ─┐
-RSS / canonical JSON ───┼─> адаптеры ─> единая Listing ─> SQLite
-Telegram export/live ───┘                     │             │
-                                             ├─> фильтры    ├─> дедупликация
-                                             └─> ranking ───┴─> Telegram digest
+официальный API / YRL ──┐
+RSS / canonical JSON ───┼─> адаптеры ─> Listing ─> геокодирование
+Telegram export/live ───┘                         │
+                                                  ├─> SQLite / PostgreSQL
+                                                  ├─> фильтры + reranker
+                                                  └─> Telegram + web feedback
 ```
 
 ## Быстрый старт
@@ -58,6 +68,21 @@ docker compose up --build -d
 SQLite хранится в Docker volume. Интервал опроса задаётся в
 `app.poll_interval_seconds`; минимальное значение — 10 секунд.
 
+Проверить конфигурацию, адаптеры и базу без сетевых запросов:
+
+```bash
+realty-radar doctor --config config.toml
+realty-radar status --config config.toml
+realty-radar status --config config.toml --json
+realty-radar healthcheck --config config.toml
+```
+
+`healthcheck` возвращает ненулевой exit code, если база недоступна, завершённых
+циклов ещё не было, последний цикл завершился ошибкой или устарел относительно
+`app.health_max_age_seconds`. Состояние `degraded` сохраняется при ошибке
+отдельного source или доставки, но считается живым: остальные источники
+продолжают работать.
+
 ## Telegram-доставка
 
 1. Создайте бота у `@BotFather`.
@@ -74,6 +99,12 @@ SQLite хранится в Docker volume. Интервал опроса зада
 Для начальной загрузки истории предусмотрен импорт JSON, экспортированного из
 Telegram Desktop.
 
+Для стабильного, но нестандартного формата канала задайте на source
+`parser_patterns` и при необходимости `parser_multipliers`. Шаблоны работают
+поверх общего эвристического parser: поле меняется только при успешном
+совпадении и преобразовании. Поддерживаемые поля и пример конфигурации описаны
+в [docs/sources.md](docs/sources.md).
+
 ## Подключение площадок
 
 Сервис не привязан к HTML конкретного сайта. Для Циан, Авито, Домклик,
@@ -88,6 +119,20 @@ Telegram Desktop.
 Так платформа остаётся устойчивой к изменениям верстки и не превращается в
 гонку с антиботом. Текущая матрица интеграций и правила добавления источника
 описаны в [docs/sources.md](docs/sources.md).
+Приоритет пилота, точные заявки и незакрытые внешние approvals находятся в
+[docs/source-access.md](docs/source-access.md).
+
+Точный статус каналов доступа и действие владельца аккаунта выводятся командой:
+
+```bash
+realty-radar source-access
+realty-radar source-access --json
+```
+
+В реестре ЦИАН, Авито и Домклик помечены как требующие договора или
+подтверждённого scope; YRL Яндекс Недвижимости — как фид публикации собственного
+инвентаря, а не публичный API покупательского поиска. Нельзя считать доступ
+полученным, пока площадка не выдала credentials и письменные условия.
 
 ### Canonical JSON
 
@@ -136,18 +181,86 @@ Feed также может быть объектом `{"listings": [...], "curso
 Если адреса и координат нет, дедупликация намеренно остаётся внутри источника,
 чтобы не склеить разные квартиры.
 
+### Геокодирование и метро
+
+DaData подключается через переменные `DADATA_API_KEY` и `DADATA_SECRET_KEY`.
+Ответ кэшируется по нормализованному адресу. Координаты, район, ближайшее метро,
+линия и расстояние сохраняются в `attributes`; если источник не дал
+`transit_minutes`, они оцениваются по `walking_speed_kmh`.
+
+```toml
+[geocoding]
+enabled = true
+provider = "dadata"
+api_key = "${DADATA_API_KEY}"
+secret_key = "${DADATA_SECRET_KEY}"
+async_mode = true
+walking_speed_kmh = 4.8
+```
+
+В `async_mode` pipeline ставит незнакомые адреса в durable queue. Запустите
+`realty-radar worker --config config.toml`; закэшированные адреса затем
+обогащаются без повторного API-вызова.
+
+### Web feedback и персонализация
+
+```bash
+realty-radar web --config config.toml
+# открыть http://127.0.0.1:8080
+```
+
+Панель показывает только объекты, прошедшие фильтры выбранного профиля, и
+сортирует их тем же объяснимым ranking. Feedback ставит задачу переобучения в
+очередь. Модель начинает влиять на score только после `min_samples` и наличия
+как положительных, так и отрицательных примеров; влияние плавно ограничено
+`max_blend`. Принудительное обучение: `realty-radar train --config config.toml`.
+
+По умолчанию web слушает только loopback. Для внешнего host конфигурация требует
+admin token длиной не менее 16 символов; публичную экспозицию следует делать
+через HTTPS reverse proxy с передачей `Authorization: Bearer …`.
+
+## PostgreSQL и workers
+
+SQLite остаётся простым вариантом для пилота. Для роста установите extra и
+задайте DSN:
+
+```bash
+python -m pip install ".[postgres]"
+export DATABASE_URL="postgresql://realty_radar:strong-password@db/realty_radar"
+realty-radar run --config config.toml
+realty-radar worker --config config.toml
+```
+
+Все процессы должны использовать один `DATABASE_URL`. Queue выдаёт lease
+транзакционно; PostgreSQL workers используют `FOR UPDATE SKIP LOCKED`,
+просроченные lease возвращаются в очередь, ошибки получают exponential backoff,
+а после `max_attempts` задача переходит в `failed`.
+
+Compose-пилот с PostgreSQL, web и worker:
+
+```bash
+# Сначала задайте REALTY_RADAR_ADMIN_TOKEN (не короче 16 символов) в .env.
+DATABASE_URL=postgresql://realty_radar:realty_radar@postgres:5432/realty_radar \
+  docker compose --profile postgres --profile web --profile worker up --build -d
+```
+
 ## Структура
 
 ```text
 src/realty_radar/
 ├── config.py       # TOML + переменные окружения
+├── database.py     # совместимость SQLite/PostgreSQL
 ├── filters.py      # обязательные условия
+├── geocoding.py    # DaData, метро и кэш
 ├── models.py       # каноническая доменная модель
+├── personalization.py # feedback reranker
 ├── pipeline.py     # один цикл обработки
 ├── ranking.py      # объяснимый score
-├── storage.py      # SQLite, дубли, курсоры, уведомления
+├── storage.py      # БД, дубли, feedback, queue
+├── web.py          # profile/feedback dashboard
+├── worker.py       # durable background jobs
 ├── notifiers/      # Telegram и console
-└── sources/        # JSON, RSS, Telegram
+└── sources/        # JSON, RSS, YRL, Telegram
 ```
 
 Подробная схема потоков и границы модулей — в
@@ -163,13 +276,12 @@ src/realty_radar/
 - перед подключением площадки зафиксируйте основание доступа и rate limit;
 - входные данные считаются недоверенными, Telegram-сообщения экранируются перед
   отправкой в HTML;
-- резервируйте файл SQLite или Docker volume.
+- резервируйте SQLite-файл либо PostgreSQL volume и проверяйте восстановление;
+- web на внешнем интерфейсе требует HTTPS reverse proxy и сильный bearer token.
 
 ## Следующие этапы
 
-1. согласовать конкретные источники и получить API/feed-доступ;
-2. добавить геокодирование и расстояние до метро;
-3. вынести эвристический парсер Telegram в конфигурируемые шаблоны каналов;
-4. добавить web-панель для профилей и feedback «нравится/не нравится»;
-5. обучить персональный reranker на действиях пользователя;
-6. перейти на PostgreSQL и очередь задач при росте нагрузки.
+Приоритеты и критерии готовности зафиксированы в [ROADMAP.md](ROADMAP.md).
+Ближайший продуктовый шаг теперь не разработка инфраструктуры, а production
+pilot: получить credentials у одного поставщика, подключить 1–2 разрешённых
+Telegram-канала и семь дней измерять precision@10, задержку и ошибки.

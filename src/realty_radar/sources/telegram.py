@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from realty_radar.models import Listing, SourceBatch
 from realty_radar.sources.base import ListingSource
 from realty_radar.sources.http import post_form_json, read_local_bytes
-from realty_radar.sources.text_parser import parse_listing_text
+from realty_radar.sources.text_parser import ParserOverrides, parse_listing_text
 
 
 class TelegramExportSource(ListingSource):
@@ -17,12 +17,15 @@ class TelegramExportSource(ListingSource):
         channel: str = "",
         chat_name: str = "",
         default_city: str = "",
+        parser_patterns: Optional[Mapping[str, str]] = None,
+        parser_multipliers: Optional[Mapping[str, float]] = None,
     ):
         super().__init__(source_id)
         self.path = path
         self.channel = channel.lstrip("@")
         self.chat_name = chat_name
         self.default_city = default_city
+        self.parser_overrides = ParserOverrides(parser_patterns, parser_multipliers)
 
     def fetch(self, cursor: Optional[str] = None) -> SourceBatch:
         payload = json.loads(read_local_bytes(self.path).decode("utf-8"))
@@ -49,6 +52,7 @@ class TelegramExportSource(ListingSource):
                 source_url=url,
                 default_city=self.default_city,
                 published_at=message.get("date_unixtime") or message.get("date"),
+                parser_overrides=self.parser_overrides,
             )
             listings.append(
                 Listing.from_mapping(
@@ -66,6 +70,8 @@ class TelegramBotUpdatesSource(ListingSource):
         bot_token: str,
         channels: Sequence[str],
         default_city: str = "",
+        parser_patterns: Optional[Mapping[str, str]] = None,
+        parser_multipliers: Optional[Mapping[str, float]] = None,
     ):
         super().__init__(source_id)
         if not bot_token:
@@ -73,6 +79,7 @@ class TelegramBotUpdatesSource(ListingSource):
         self.bot_token = bot_token
         self.channels = {str(item).casefold().lstrip("@") for item in channels}
         self.default_city = default_city
+        self.parser_overrides = ParserOverrides(parser_patterns, parser_multipliers)
 
     def fetch(self, cursor: Optional[str] = None) -> SourceBatch:
         params: Dict[str, Any] = {
@@ -116,6 +123,7 @@ class TelegramBotUpdatesSource(ListingSource):
                 source_url=url,
                 default_city=self.default_city,
                 published_at=post.get("date"),
+                parser_overrides=self.parser_overrides,
             )
             listings.append(
                 Listing.from_mapping(

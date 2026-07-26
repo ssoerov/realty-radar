@@ -8,5 +8,43 @@ services:
       - ./config.toml:/app/config.toml:ro
       - realty-state:/app/data
 
+  web:
+    build: .
+    profiles: ["web"]
+    command: ["python", "-m", "realty_radar", "web", "--config", "/app/config.toml", "--host", "0.0.0.0"]
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - realty-state:/app/data
+
+  worker:
+    build: .
+    profiles: ["worker"]
+    command: ["python", "-m", "realty_radar", "worker", "--config", "/app/config.toml"]
+    env_file:
+      - .env
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - realty-state:/app/data
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: realty_radar
+      POSTGRES_USER: realty_radar
+      POSTGRES_PASSWORD: realty_radar
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U realty_radar -d realty_radar"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres-state:/var/lib/postgresql/data
+
 volumes:
   realty-state:
+  postgres-state:

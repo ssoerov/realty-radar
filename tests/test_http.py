@@ -6,6 +6,7 @@ from unittest.mock import patch
 from realty_radar.sources.http import (
     MAX_RESPONSE_BYTES,
     post_form_json,
+    post_json,
     read_bytes,
 )
 
@@ -70,6 +71,25 @@ class HttpTests(unittest.TestCase):
         open_url.return_value = FakeResponse(b"{}", url="file:///tmp/result")
         with self.assertRaisesRegex(ValueError, "HTTPS"):
             post_form_json("https://example.test/api", {})
+
+    @patch("realty_radar.sources.http.urllib.request.urlopen")
+    def test_post_json_validates_redirect_and_size(self, open_url) -> None:
+        open_url.return_value = FakeResponse(b'{"ok": true}')
+        self.assertTrue(
+            post_json(
+                "https://example.test/api",
+                {"address": "Москва"},
+                {"Authorization": "Token test"},
+            )["ok"]
+        )
+
+        open_url.return_value = FakeResponse(b"{}", url="http://example.test/result")
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            post_json("https://example.test/api", {}, {})
+
+        open_url.return_value = FakeResponse(b"x" * (MAX_RESPONSE_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, "10 MiB"):
+            post_json("https://example.test/api", {}, {})
 
 
 if __name__ == "__main__":

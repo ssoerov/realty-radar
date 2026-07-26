@@ -13,8 +13,12 @@ COPY src /app/src
 COPY config.example.toml /app/config.example.toml
 COPY data /app/data
 
+RUN python -m pip install --no-cache-dir "psycopg[binary]==3.2.13"
+
 RUN mkdir -p /app/state && chown -R app:app /app
 USER app
 
-CMD ["python", "-m", "realty_radar", "run", "--config", "/app/config.toml"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-m", "realty_radar", "healthcheck", "--config", "/app/config.toml"]
 
+CMD ["python", "-m", "realty_radar", "run", "--config", "/app/config.toml"]

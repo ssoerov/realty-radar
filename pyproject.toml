@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "realty-radar"
-version = "0.1.0"
+version = "0.3.0"
 description = "Compliance-first real-estate listing aggregator, ranker and Telegram digest bot"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -20,6 +20,9 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+postgres = [
+  "psycopg[binary]==3.2.13",
+]
 dev = [
   "bandit==1.8.6",
   "coverage==7.10.7",

@@ -28,7 +28,7 @@ MVP принимает в подборку только `RUB`.
 | `seller_type` | enum | нет | `owner`, `agent`, `developer`, `unknown` |
 | `published_at` | ISO 8601 / epoch | желательно | время публикации |
 | `photos` | string[] | нет | публичные URL фотографий |
-| `attributes` | object | нет | source-specific поля без влияния на ядро |
+| `attributes` | object | нет | source/enrichment-поля: ближайшее метро, качество геокода и прочее |
 
 `external_id` должен быть стабильным между запусками. Если source его не
 передал, сервис строит fallback hash, но явный ID надёжнее для price-drop
@@ -45,3 +45,9 @@ detection.
   `default_city`;
 - хранить нестандартные поля в `attributes`;
 - не загружать и не переопубликовывать чужие фотографии.
+
+После разрешённого геокодирования сервис может дополнить пустые
+`latitude`/`longitude`, `district` и `transit_minutes`, а в `attributes`
+сохранить `geocode_provider`, `geocode_quality`, `standardized_address`,
+`nearest_metro`, `metro_line` и `metro_distance_km`. Значения, уже переданные
+источником, имеют приоритет.

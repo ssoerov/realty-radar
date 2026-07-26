@@ -1,14 +1,42 @@
 [app]
 database_path = "data/realty-radar.db"
+# Set DATABASE_URL to switch every process to PostgreSQL.
+database_url = "${DATABASE_URL}"
 poll_interval_seconds = 300
 log_level = "INFO"
 digest_limit = 10
+health_max_age_seconds = 900
 
 [telegram]
 enabled = false
 bot_token = "${TELEGRAM_BOT_TOKEN}"
 chat_id = "${TELEGRAM_CHAT_ID}"
 disable_notification = true
+
+[geocoding]
+enabled = false
+provider = "dadata"
+api_key = "${DADATA_API_KEY}"
+secret_key = "${DADATA_SECRET_KEY}"
+async_mode = false
+walking_speed_kmh = 4.8
+
+[web]
+host = "127.0.0.1"
+port = 8080
+admin_token = "${REALTY_RADAR_ADMIN_TOKEN}"
+
+[personalization]
+enabled = true
+min_samples = 6
+max_blend = 0.35
+learning_rate = 0.15
+epochs = 200
+
+[queue]
+poll_interval_seconds = 2.0
+lease_seconds = 60
+max_attempts = 5
 
 [[profiles]]
 id = "moscow-family"
@@ -59,6 +87,15 @@ default_city = "Москва"
 # headers = { Authorization = "Bearer ${PARTNER_API_TOKEN}" }
 # default_city = "Москва"
 
+# Authorized Yandex Realty Language (YRL) partner feed:
+# [[sources]]
+# id = "partner-yrl"
+# kind = "yrl_feed"
+# enabled = true
+# url = "https://partner.example/realty.xml"
+# headers = { Authorization = "Basic ${PARTNER_FEED_AUTH}" }
+# default_city = "Москва"
+
 # Telegram Desktop JSON export. This is useful for initial history import.
 # [[sources]]
 # id = "telegram-export"
@@ -68,6 +105,9 @@ default_city = "Москва"
 # channel = "@example_realty"
 # chat_name = "Название канала в Telegram export"
 # default_city = "Москва"
+# Named group "value" is preferred; the first capture group is also accepted.
+# parser_patterns = { price = 'Бюджет:\s*(?P<value>\d+(?:[.,]\d+)?)', rooms = 'Формат\s+R(?P<value>\d+)', area = 'Метраж:\s*(?P<value>\d+(?:[.,]\d+)?)', address = '^\s*Локация:\s*(?P<value>.+)$' }
+# parser_multipliers = { price = 1000000 }
 
 # Live posts delivered by Telegram Bot API. The bot must be present in each
 # source channel; public channel history is not available through Bot API.
@@ -78,3 +118,4 @@ default_city = "Москва"
 # bot_token = "${TELEGRAM_SOURCE_BOT_TOKEN}"
 # channels = ["@example_realty"]
 # default_city = "Москва"
+# parser_patterns = { price = 'Цена\s*(?P<value>[\d ]+)\s*₽', rooms = '(?P<value>\d+)\s*комнаты?' }

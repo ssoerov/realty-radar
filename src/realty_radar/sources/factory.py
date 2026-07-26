@@ -8,6 +8,7 @@ from realty_radar.sources.telegram import (
     TelegramBotUpdatesSource,
     TelegramExportSource,
 )
+from realty_radar.sources.yrl import YrlFeedSource
 
 
 def build_source(settings: SourceSettings) -> ListingSource:
@@ -16,6 +17,8 @@ def build_source(settings: SourceSettings) -> ListingSource:
         return JsonFeedSource(settings.id, **options)
     if settings.kind == "rss":
         return RssSource(settings.id, **options)
+    if settings.kind == "yrl_feed":
+        return YrlFeedSource(settings.id, **options)
     if settings.kind == "telegram_export":
         return TelegramExportSource(settings.id, **options)
     if settings.kind == "telegram_bot_updates":
